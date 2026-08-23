@@ -12,7 +12,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 1 — Environment & ground truth
 - [x] Phase 2 — Data generation
 - [x] Phase 3 — Modeling
-- [ ] Phase 4 — Oracle & baselines
+- [x] Phase 4 — Oracle & baselines
 - [ ] Phase 5 — Economic layer
 - [ ] Phase 6 — Decision gates
 - [ ] Phase 7 — Audit ledger

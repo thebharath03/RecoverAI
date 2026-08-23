@@ -23,6 +23,7 @@ from env.simulator import (
     Terminal,
     permitted_actions,
 )
+from modeling.features import extract_features
 from policies.base import Policy
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -96,26 +97,18 @@ def _flatten(rollout_id: int, trace: list[tuple[State, Action | Terminal, Outcom
     rows = []
     for state, action, outcome in trace:
         last = state.history[-1] if state.history else None
-        prior_failed_same_action = sum(
-            1 for a in state.history if a.action == action and not a.success
-        )
-        rows.append(
+        row = extract_features(state, action)  # shared with modeling/predict.py - see modeling/features.py
+        row.update(
             {
                 "rollout_id": rollout_id,
-                "amount_paise": state.static_context.amount_paise,
-                "decline_code": state.static_context.decline_code.value,
-                "tenure_days": state.static_context.tenure_days,
-                "elapsed_hours": state.elapsed_hours,
-                "attempt_index": len(state.history),
-                "prior_failed_attempts_same_action": prior_failed_same_action,
-                "last_action": last.action.value if last else None,
-                "last_action_success": last.success if last else None,
+                "last_action_success": last.success if last else None,  # audit record only, not a model feature
                 "action": action.value,
                 "success": outcome.success if outcome is not None else None,
                 "p_true": outcome.p_true if outcome is not None else None,
                 "p_realized": outcome.p_realized if outcome is not None else None,
             }
         )
+        rows.append(row)
     return rows
 
 

@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.env
+data/*.parquet
+data/*.png
+modeling/models/*.joblib
+ledger/*.db
+ledger/*.sqlite
+*.log
+node_modules/
+dashboard/dist/
+dashboard/build/
+.pytest_cache/
+.coverage

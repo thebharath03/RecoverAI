@@ -9,7 +9,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 ## Status
 
 - [x] Phase 0 — Track A skeleton (Razorpay webhook + signature verification)
-- [ ] Phase 1 — Environment & ground truth
+- [x] Phase 1 — Environment & ground truth
 - [ ] Phase 2 — Data generation
 - [ ] Phase 3 — Modeling
 - [ ] Phase 4 — Oracle & baselines

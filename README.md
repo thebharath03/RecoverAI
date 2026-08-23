@@ -13,8 +13,8 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 2 — Data generation
 - [x] Phase 3 — Modeling
 - [x] Phase 4 — Oracle & baselines
-- [ ] Phase 5 — Economic layer
-- [ ] Phase 6 — Decision gates
+- [x] Phase 5 — Economic layer
+- [x] Phase 6 — Decision gates
 - [ ] Phase 7 — Audit ledger
 - [ ] Phase 8 — Orchestration
 - [ ] Phase 9 — Evaluation & scorecard
@@ -27,6 +27,14 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - `MAX_ATTEMPTS = 4` — NPCI mandate-retry cap: 1 original + 3 retries, then the mandate is cancelled.
 - `MIN_RETRY_GAP_HOURS = 24` — RBI 2026 E-Mandate Framework: no same-day re-presentation.
 - `WINDOW_HOURS = 72` — derived, not chosen: `MIN_RETRY_GAP_HOURS × (MAX_ATTEMPTS − 1)`.
+
+## Business policy constants (decision/policy_gate.py) — not regulatory citations
+
+Unlike the constants above, these are reasoned defaults calibrated by judgment, not derived from an external mandate — worth being explicit about the difference so neither gets mistaken for the other:
+
+- `MAX_DISCOUNT_FRACTION = 0.25` — hard discount cap. Not derivable from the EV formula: almost any discount with `P(success) > 0` is EV-positive versus recovering nothing, so EV alone puts no ceiling on it. The real reason a cap exists is business risk the EV formula doesn't price in — worst-case margin erosion at scale, and the gaming/precedent risk of an uncapped discretionary discount. Set at 2.5× the standard rate.
+- `HIGH_RISK_DISCOUNT_THRESHOLD = DISCOUNT_FRACTION` (0.10) — any discount above the standard rate needs a recorded human approval before it fires, even though it's still within the cap. Three tiers, no new numbers introduced: ≤10% auto-permitted, 10–25% held for approval, >25% hard-blocked (never reaches the approval question).
+- `decision/autonomy_gate.py`'s auto-execute uncertainty cutoff is *derived*, not chosen: see `decision/derive_autonomy_thresholds.py` and `data/autonomy_thresholds.json` for the regret-bucketed table it was read off.
 
 ## Phase 0 — quick start
 

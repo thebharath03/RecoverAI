@@ -1,0 +1,80 @@
+{
+  "n_decision_points": 4280,
+  "mean_action_value": 90839.18871571004,
+  "regret_budget_fraction": 0.1,
+  "regret_budget_value": 9083.918871571004,
+  "cutoff_decile": 3,
+  "cutoff_uncertainty": 0.005520917078788969,
+  "table": [
+    {
+      "decile": 0,
+      "n": 428,
+      "uncertainty_max": 0.0017484595225820253,
+      "mean_regret": 6231.099917791845,
+      "under_budget": true
+    },
+    {
+      "decile": 1,
+      "n": 428,
+      "uncertainty_max": 0.0029026615870658516,
+      "mean_regret": 7282.936319373132,
+      "under_budget": true
+    },
+    {
+      "decile": 2,
+      "n": 428,
+      "uncertainty_max": 0.004164904369328104,
+      "mean_regret": 7565.365501140101,
+      "under_budget": true
+    },
+    {
+      "decile": 3,
+      "n": 428,
+      "uncertainty_max": 0.005520917078788969,
+      "mean_regret": 6388.844770534188,
+      "under_budget": true
+    },
+    {
+      "decile": 4,
+      "n": 428,
+      "uncertainty_max": 0.0070078238376572385,
+      "mean_regret": 9113.004967614654,
+      "under_budget": false
+    },
+    {
+      "decile": 5,
+      "n": 428,
+      "uncertainty_max": 0.008759370266284146,
+      "mean_regret": 10144.553213511099,
+      "under_budget": false
+    },
+    {
+      "decile": 6,
+      "n": 428,
+      "uncertainty_max": 0.011059107879474306,
+      "mean_regret": 13137.602606236755,
+      "under_budget": false
+    },
+    {
+      "decile": 7,
+      "n": 428,
+      "uncertainty_max": 0.014130695036304961,
+      "mean_regret": 11762.239016091538,
+      "under_budget": false
+    },
+    {
+      "decile": 8,
+      "n": 428,
+      "uncertainty_max": 0.019937126234761814,
+      "mean_regret": 15855.629954290234,
+      "under_budget": false
+    },
+    {
+      "decile": 9,
+      "n": 428,
+      "uncertainty_max": 0.0730153072054386,
+      "mean_regret": 14720.832229012369,
+      "under_budget": false
+    }
+  ]
+}

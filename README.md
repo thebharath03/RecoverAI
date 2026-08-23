@@ -15,7 +15,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 4 — Oracle & baselines
 - [x] Phase 5 — Economic layer
 - [x] Phase 6 — Decision gates
-- [ ] Phase 7 — Audit ledger
+- [x] Phase 7 — Audit ledger
 - [ ] Phase 8 — Orchestration
 - [ ] Phase 9 — Evaluation & scorecard
 - [ ] Phase 10 — Dashboard
@@ -35,6 +35,10 @@ Unlike the constants above, these are reasoned defaults calibrated by judgment, 
 - `MAX_DISCOUNT_FRACTION = 0.25` — hard discount cap. Not derivable from the EV formula: almost any discount with `P(success) > 0` is EV-positive versus recovering nothing, so EV alone puts no ceiling on it. The real reason a cap exists is business risk the EV formula doesn't price in — worst-case margin erosion at scale, and the gaming/precedent risk of an uncapped discretionary discount. Set at 2.5× the standard rate.
 - `HIGH_RISK_DISCOUNT_THRESHOLD = DISCOUNT_FRACTION` (0.10) — any discount above the standard rate needs a recorded human approval before it fires, even though it's still within the cap. Three tiers, no new numbers introduced: ≤10% auto-permitted, 10–25% held for approval, >25% hard-blocked (never reaches the approval question).
 - `decision/autonomy_gate.py`'s auto-execute uncertainty cutoff is *derived*, not chosen: see `decision/derive_autonomy_thresholds.py` and `data/autonomy_thresholds.json` for the regret-bucketed table it was read off.
+
+## Audit ledger (ledger/)
+
+Hash-chained: `entry_hash = SHA256(canonical_json(row) + prev_hash)`. This is **tamper-evident, not tamper-proof** — `verify_chain()` makes silent tampering detectable, it does not prevent someone with direct database access from rewriting the whole chain including the hashes. Pretty-print any ledger file end to end with `python -m ledger.audit_log <db_path>`.
 
 ## Phase 0 — quick start
 

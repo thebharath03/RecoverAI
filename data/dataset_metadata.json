@@ -1,0 +1,26 @@
+{
+  "train": {
+    "n_rollouts": 2000,
+    "base_seed": 1000000,
+    "n_rows": 4280,
+    "config": "default (GenerationConfig())"
+  },
+  "test": {
+    "n_rollouts": 500,
+    "base_seed": 2000000,
+    "n_rows": 1056,
+    "config": {
+      "amount_paise_min": 20000,
+      "amount_paise_max": 800000,
+      "decline_code_weights": {
+        "BANK_TIMEOUT": 0.55,
+        "INSUFFICIENT_FUNDS": 0.2,
+        "RISK_DECLINED": 0.1,
+        "OTHER": 0.15
+      },
+      "tenure_days_min": 15,
+      "tenure_days_max": 600
+    },
+    "shift_description": "decline_code skewed toward bank_timeout, wider amount range, tenure skewed younger"
+  }
+}

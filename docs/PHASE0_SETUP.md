@@ -3,6 +3,42 @@
 Steps to complete the live round-trip that only you can do (needs your own
 Razorpay account and a public tunnel).
 
+## Known account-state blocker: webhook creation gated behind KYC
+
+On this project's Razorpay account, `Settings -> Webhooks` in the dashboard
+redirects to a "Complete your Video KYC" screen, and `POST /v1/webhooks`
+returns `400 {"error":{"reason":"input_validation_failed","description":
+"the json request could not be decoded"}}` regardless of payload — verified
+with a well-formed JSON body across three independent HTTP stacks (the
+`razorpay` SDK, `requests` with explicit `json=`, and raw `http.client`
+with no library layer at all). This is not a client-side encoding issue:
+the same key succeeds on other create endpoints (`POST /v1/payment_links`
+returns 200) and on reads (`GET /v1/payments` returns 200) - only webhook
+creation is blocked, on both the dashboard and the API, with a misleading
+generic error instead of an honest KYC-specific one.
+
+**Fallback used instead of live webhook registration:**
+`scripts/replay_webhook.py` constructs a realistic Razorpay-shaped
+`payment.failed` payload locally, signs it with `RAZORPAY_WEBHOOK_SECRET`
+using the exact same HMAC-SHA256-over-raw-body scheme Razorpay uses, and
+POSTs it to the local `/webhooks/razorpay` endpoint with the resulting
+`X-Razorpay-Signature` header.
+
+**This replays a locally-constructed payload rather than receiving a live
+webhook from Razorpay, because webhook registration was blocked by
+incomplete account KYC. Signature verification logic is identical either
+way** - `razorpay_integration/webhook_verify.py` verifies the raw bytes
+against the header the same way regardless of who sent the request, so this
+fallback exercises the real code path Phase 0's exit criterion cares about.
+It is **not** a substitute for the "real Payment Link created" half of the
+round-trip (that part works fine live - see step 6 below) - only webhook
+*delivery* is simulated.
+
+Run it with:
+```bash
+.venv/Scripts/python.exe scripts/replay_webhook.py
+```
+
 ## 1. Get test-mode API keys
 
 1. Log in to the [Razorpay Dashboard](https://dashboard.razorpay.com/).

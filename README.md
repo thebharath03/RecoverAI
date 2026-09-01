@@ -19,7 +19,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 8 — Orchestration
 - [x] Phase 9 — Evaluation & scorecard
 - [x] Phase 10 — Dashboard
-- [ ] Phase 11 — Testing & hardening
+- [x] Phase 11 — Testing & hardening
 - [ ] Phase 12 — Documentation & demo prep
 
 ## Regulatory constants (config/constants.py)
@@ -87,6 +87,34 @@ Dev: `cd dashboard && npm install && npm run dev` (proxies API calls to
 `localhost:8000` - run `uvicorn api.main:app --port 8000` alongside it).
 Production: `npm run build` in `dashboard/`, then `api/main.py` serves
 `dashboard/dist/` directly at `/` - one process, no separate static host.
+
+## Testing & hardening (razorpay_integration/webhook_dedup.py, payment_links.py)
+
+Two real correctness gaps, deferred since Phase 0/8 and closed here:
+
+- **Webhook redelivery**: Razorpay's webhook delivery is at-least-once, not
+  exactly-once. `razorpay_integration/webhook_dedup.py` claims a SHA256 of
+  the raw, signature-verified request body before dispatch; a redelivery
+  of the same event is acked 200 without re-running the decision loop. The
+  claim is reversed (`unclaim()`) if the handler raises, so a genuine
+  Razorpay retry after a real failure - a 500 is exactly what triggers
+  that retry - gets reprocessed instead of being silently swallowed as a
+  "duplicate" of an attempt that never succeeded.
+- **Outbound idempotency**: `orchestrator/adapters.py`'s
+  `RazorpayExecutionAdapter` derives each Payment Link's `reference_id`
+  deterministically from `(case_id, attempt_no)`. Razorpay enforces
+  `reference_id` uniqueness account-wide (confirmed empirically - a repeat
+  create 400s with "already exists"), so `razorpay_integration/payment_links.py`
+  now catches that specific error and looks the existing link up by
+  `reference_id` instead of failing - a retried call (e.g. our process
+  crashed between creating the link and recording it in the ledger)
+  converges on the same resource rather than crashing or double-creating.
+  An earlier hash-based idempotency-key helper was dropped as dead code
+  once this reference_id-based scheme covered the same need.
+
+Also hardened: a well-signed but malformed-JSON body now 400s instead of
+raising a raw JSON decode error - a valid signature only proves the
+secret matches, not that the signed bytes parse.
 
 ## Phase 0 — quick start
 

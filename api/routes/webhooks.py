@@ -15,6 +15,11 @@ Every other event type (payment_link.expired, refunds, ...) is still just
 logged, same as Phase 0 - only these two are wired into the decision loop
 for now.
 
+Phase 11 adds redelivery dedup (razorpay_integration/webhook_dedup.py) -
+every event, regardless of type, is claimed by a hash of its raw body
+before dispatch; a redelivery of the same event is acked 200 without
+being routed a second time.
+
 Scope note: tenure_days isn't available from a bare payment.failed payload
 without an extra Razorpay customer-fetch call, so Track A uses a fixed
 placeholder (DEFAULT_TENURE_DAYS below). This doesn't undermine the
@@ -36,6 +41,7 @@ from env.simulator import DeclineCode, State, StaticContext
 from ledger import audit_log
 from orchestrator import approvals, case_store, loop
 from orchestrator.adapters import ExecutionAdapter, RazorpayExecutionAdapter
+from razorpay_integration import webhook_dedup
 from razorpay_integration.decline_mapping import map_decline_code
 from razorpay_integration.webhook_verify import verify_signature
 
@@ -146,7 +152,14 @@ async def receive_webhook(
         # trusted enough to even deserialize into application logic.
         return Response(status_code=400, content="invalid signature")
 
-    payload = json.loads(raw_body)
+    try:
+        payload = json.loads(raw_body)
+    except json.JSONDecodeError:
+        # A valid signature only proves the secret matches - it says
+        # nothing about whether the signed bytes are well-formed JSON.
+        logger.warning(json.dumps({"event": "webhook_rejected", "reason": "malformed_json", "timestamp": time.time()}))
+        return Response(status_code=400, content="malformed JSON body")
+
     event_type = payload.get("event", "unknown")
     payload_id = (
         payload.get("payload", {})
@@ -169,9 +182,28 @@ async def receive_webhook(
         )
     )
 
-    if event_type == "payment.failed":
-        _handle_payment_failed(payload, adapter)
-    elif event_type == "payment_link.paid":
-        _handle_payment_link_paid(payload)
+    dedup_conn = webhook_dedup.connect(ORCHESTRATOR_DB_PATH)
+    key = webhook_dedup.dedup_key(raw_body)
+    if not webhook_dedup.claim(dedup_conn, key, event_type):
+        # A redelivery of an event we already routed - ack it as successful
+        # (Razorpay should stop retrying) without re-running the decision
+        # loop a second time. See razorpay_integration/webhook_dedup.py.
+        logger.info(
+            json.dumps({"event": "webhook_duplicate_ignored", "event_type": event_type, "payload_id": payload_id})
+        )
+        return Response(status_code=200, content="ok (duplicate, already processed)")
+
+    try:
+        if event_type == "payment.failed":
+            _handle_payment_failed(payload, adapter)
+        elif event_type == "payment_link.paid":
+            _handle_payment_link_paid(payload)
+    except Exception:
+        # Reverse the claim - Razorpay retries on a 5xx, and that retry
+        # must be treated as new, not swallowed as a "duplicate" of an
+        # attempt that never actually succeeded. Re-raise so FastAPI's
+        # default handling returns 500, the signal that triggers the retry.
+        webhook_dedup.unclaim(dedup_conn, key)
+        raise
 
     return Response(status_code=200, content="ok")

@@ -309,7 +309,11 @@ def webhook_client(tmp_path, monkeypatch):
     # synchronously), which is exactly the asymmetry this route exists to
     # test - see orchestrator/adapters.py.
     app.dependency_overrides[webhooks.get_execution_adapter] = lambda: RazorpayExecutionAdapter()
-    yield TestClient(app), tmp_path
+    # raise_server_exceptions=False so a handler exception surfaces as a
+    # real 500 response (like it would over actual HTTP) instead of
+    # propagating into the test - needed to test the dedup-unclaim-on-
+    # failure behavior below without every other test needing to know that.
+    yield TestClient(app, raise_server_exceptions=False), tmp_path
     app.dependency_overrides.clear()
 
 
@@ -341,6 +345,83 @@ def test_webhook_payment_failed_runs_a_decision_step(webhook_client):
     assert verify_chain(ledger_conn) is None
     rows = ledger_conn.execute("SELECT * FROM ledger_events WHERE case_id = ?", ("pay_test_case_1",)).fetchall()
     assert len(rows) == 1
+
+
+def test_webhook_redelivery_is_deduplicated(webhook_client):
+    """A redelivered payment.failed (same raw body, byte-identical
+    signature) must not run the decision loop a second time - see
+    razorpay_integration/webhook_dedup.py."""
+    client, tmp_path = webhook_client
+    payload = {
+        "entity": "event",
+        "event": "payment.failed",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_test_case_dedup",
+                    "amount": 250_000,
+                    "error_reason": "insufficient_funds",
+                }
+            }
+        },
+    }
+
+    first = _signed_post(client, payload)
+    second = _signed_post(client, payload)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert "duplicate" in second.text
+
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    rows = ledger_conn.execute(
+        "SELECT * FROM ledger_events WHERE case_id = ?", ("pay_test_case_dedup",)
+    ).fetchall()
+    assert len(rows) == 1  # not 2 - the redelivery was ignored, not re-processed
+
+
+def test_webhook_handler_failure_unclaims_dedup_so_retry_is_reprocessed(webhook_client, monkeypatch):
+    """A handler exception must reverse the dedup claim - otherwise
+    Razorpay's real retry-on-5xx behavior would be silently swallowed as
+    a 'duplicate' of an attempt that never actually succeeded, and the
+    event would be lost forever. See razorpay_integration/webhook_dedup.py."""
+    client, tmp_path = webhook_client
+    payload = {
+        "entity": "event",
+        "event": "payment.failed",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_test_case_flaky",
+                    "amount": 250_000,
+                    "error_reason": "insufficient_funds",
+                }
+            }
+        },
+    }
+
+    calls = {"n": 0}
+    original_run_step = loop.run_step
+
+    def flaky_run_step(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("simulated transient failure")
+        return original_run_step(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "run_step", flaky_run_step)
+
+    first = _signed_post(client, payload)
+    assert first.status_code == 500
+
+    second = _signed_post(client, payload)
+    assert second.status_code == 200
+    assert "duplicate" not in second.text  # the retry was reprocessed, not deduped away
+
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    rows = ledger_conn.execute(
+        "SELECT * FROM ledger_events WHERE case_id = ?", ("pay_test_case_flaky",)
+    ).fetchall()
+    assert len(rows) == 1  # exactly the successful second attempt
 
 
 def test_webhook_payment_link_paid_resolves_case(webhook_client):
@@ -379,5 +460,19 @@ def test_webhook_rejects_bad_signature(webhook_client):
         "/webhooks/razorpay",
         data=raw_body,
         headers={"Content-Type": "application/json", "X-Razorpay-Signature": "0" * 64},
+    )
+    assert resp.status_code == 400
+
+
+def test_webhook_rejects_malformed_json_even_with_valid_signature(webhook_client):
+    """A correct signature only proves the secret matches - it says
+    nothing about whether the signed bytes parse as JSON."""
+    client, _ = webhook_client
+    raw_body = b"not-json-but-still-signed-correctly"
+    signature = hmac.new(WEBHOOK_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
+    resp = client.post(
+        "/webhooks/razorpay",
+        data=raw_body,
+        headers={"Content-Type": "application/json", "X-Razorpay-Signature": signature},
     )
     assert resp.status_code == 400

@@ -131,10 +131,13 @@ class RazorpayExecutionAdapter:
             # back on the payment_link entity - see
             # api/routes/webhooks.py:_case_id_from_reference_id(). Suffixed
             # with attempt_no because Razorpay requires reference_id unique
-            # per link, and one case creates up to MAX_ATTEMPTS links.
-            # razorpay_integration/idempotency.py's hash-based key is a
-            # separate, still-unused concern (real HTTP-level idempotency
-            # is explicitly Phase 11's job per that module's docstring).
+            # per link, and one case creates up to MAX_ATTEMPTS links. This
+            # same determinism is what makes create_payment_link() properly
+            # idempotent on retry (Phase 11) - see
+            # razorpay_integration/payment_links.py's module docstring. An
+            # earlier hash-based idempotency-key helper was dropped: this
+            # readable, reference_id-derived scheme already serves as the
+            # idempotency key, so a second one would have been dead code.
             reference_id = f"{case_id}:{attempt_no}"
             link = create_payment_link(
                 amount_paise=amount_paise,

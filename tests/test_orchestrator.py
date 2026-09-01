@@ -1,0 +1,383 @@
+"""Phase 8 exit criterion: the dual-track ExecutionAdapter abstraction, the
+formalized run_step() decision loop, per-case persistence, the approval
+queue, and webhook decision-routing all work end to end.
+"""
+
+import hashlib
+import hmac
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from decision import autonomy_gate
+from env.simulator import Action, DeclineCode, State, StaticContext
+from ledger.audit_log import connect as ledger_connect
+from ledger.audit_log import verify_chain
+from orchestrator import approvals, case_store, loop
+from orchestrator.adapters import ExecutionOutcome, RazorpayExecutionAdapter, SimulatedExecutionAdapter
+
+SEED = 4242
+
+
+def _fresh_state(amount_paise=300_000, decline_code=DeclineCode.OTHER, tenure_days=400) -> State:
+    return State(
+        static_context=StaticContext(amount_paise=amount_paise, decline_code=decline_code, tenure_days=tenure_days),
+        history=(),
+        elapsed_hours=5.0,
+        version=0,
+    )
+
+
+# --- case_store ----------------------------------------------------------
+
+
+def test_case_store_round_trips_state(tmp_path):
+    conn = case_store.connect(str(tmp_path / "orch.db"))
+    state = _fresh_state().append(Action.RECOVERY_NUDGE, success=False)
+
+    created = case_store.create_case(conn, "case-1", "B", state)
+    assert created.resolved is False
+
+    fetched = case_store.get_case(conn, "case-1")
+    assert fetched.state == state
+    assert fetched.track == "B"
+
+    case_store.save_case(conn, "case-1", state.append(Action.FULL_PAYMENT_LINK, success=True), resolved=True, resolution="SUCCEEDED")
+    fetched2 = case_store.get_case(conn, "case-1")
+    assert fetched2.resolved is True
+    assert fetched2.resolution == "SUCCEEDED"
+    assert len(fetched2.state.history) == 2
+
+
+def test_get_or_create_case_only_calls_factory_once(tmp_path):
+    conn = case_store.connect(str(tmp_path / "orch.db"))
+    calls = []
+
+    def factory():
+        calls.append(1)
+        return _fresh_state()
+
+    case_store.get_or_create_case(conn, "case-x", "B", factory)
+    case_store.get_or_create_case(conn, "case-x", "B", factory)
+    assert len(calls) == 1
+
+
+# --- approvals -------------------------------------------------------------
+
+
+def test_approval_lifecycle_approve(tmp_path):
+    conn = approvals.connect(str(tmp_path / "orch.db"))
+    record = approvals.queue_approval(conn, "case-1", Action.FULL_PAYMENT_LINK.value, scored_at_version=0, ttl_seconds=3600)
+    assert record.status == "PENDING"
+
+    resolved, freshness = approvals.resolve_approval(conn, record.approval_id, approved=True)
+    assert freshness.allowed
+    assert resolved.status == "APPROVED"
+
+
+def test_approval_lifecycle_reject(tmp_path):
+    conn = approvals.connect(str(tmp_path / "orch.db"))
+    record = approvals.queue_approval(conn, "case-1", Action.FULL_PAYMENT_LINK.value, scored_at_version=0, ttl_seconds=3600)
+
+    resolved, freshness = approvals.resolve_approval(conn, record.approval_id, approved=False)
+    assert freshness.allowed
+    assert resolved.status == "REJECTED"
+
+
+def test_approval_expires_past_ttl_even_if_approved(tmp_path):
+    conn = approvals.connect(str(tmp_path / "orch.db"))
+    record = approvals.queue_approval(conn, "case-1", Action.FULL_PAYMENT_LINK.value, scored_at_version=0, ttl_seconds=-1)
+
+    resolved, freshness = approvals.resolve_approval(conn, record.approval_id, approved=True)
+    assert not freshness.allowed
+    assert resolved.status == "EXPIRED"
+
+
+# --- loop.run_step over Track B (simulated) --------------------------------
+
+
+def test_run_step_track_b_runs_case_to_resolution(tmp_path):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter(rng=__import__("random").Random(SEED))
+
+    case_id = "sim-case-1"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+
+    for _ in range(10):  # generous upper bound; MAX_ATTEMPTS caps it well below this
+        case = case_store.get_case(case_conn, case_id)
+        if case.resolved:
+            break
+        result = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, case.state, adapter)
+        if result.approval_id is not None:
+            # Real uncertainty on this fresh state legitimately holds the
+            # top-EV action for approval (see
+            # test_run_step_holds_for_approval_when_uncertainty_is_high for
+            # the isolated version of that path) - auto-approve here so
+            # this test can exercise a full multi-step trajectory instead
+            # of stalling on the queue.
+            loop.resolve_approval_and_execute(
+                ledger_conn, case_conn, approval_conn, result.approval_id, approved=True, adapter=adapter
+            )
+    else:
+        pytest.fail("case never resolved")
+
+    assert verify_chain(ledger_conn) is None
+    final_case = case_store.get_case(case_conn, case_id)
+    assert final_case.resolved is True
+    assert final_case.resolution in {"SUCCEEDED", "EXHAUSTED", "STOPPED"}
+
+
+def test_run_step_holds_for_approval_when_uncertainty_is_high(tmp_path, monkeypatch):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-hold"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+
+    result = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+
+    assert result.executed is False
+    assert result.resolved is False
+    assert result.approval_id is not None
+
+    pending = approvals.get_pending_for_case(approval_conn, case_id)
+    assert len(pending) == 1
+    assert pending[0].approval_id == result.approval_id
+
+    # case state is untouched while the decision is held
+    assert case_store.get_case(case_conn, case_id).state == state
+
+
+def test_resolve_approval_and_execute_runs_the_held_action(tmp_path, monkeypatch):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-hold-2"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+
+    result = loop.resolve_approval_and_execute(
+        ledger_conn, case_conn, approval_conn, held.approval_id, approved=True, adapter=adapter
+    )
+
+    assert result.executed is True
+    assert result.new_state.version == state.version + 1
+    assert verify_chain(ledger_conn) is None
+
+
+def test_resolve_approval_and_execute_does_not_execute_on_rejection(tmp_path, monkeypatch):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-reject"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+
+    result = loop.resolve_approval_and_execute(
+        ledger_conn, case_conn, approval_conn, held.approval_id, approved=False, adapter=adapter
+    )
+
+    assert result.executed is False
+    assert case_store.get_case(case_conn, case_id).state == state
+
+
+# --- ledger case_id grouping across interleaved cases ----------------------
+
+
+def test_ledger_groups_interleaved_cases_by_case_id(tmp_path):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter(rng=__import__("random").Random(SEED))
+
+    for case_id in ("case-A", "case-B"):
+        case_store.create_case(case_conn, case_id, "B", _fresh_state())
+
+    # interleave one step per case, twice
+    for _ in range(2):
+        for case_id in ("case-A", "case-B"):
+            case = case_store.get_case(case_conn, case_id)
+            if not case.resolved:
+                loop.run_step(ledger_conn, case_conn, approval_conn, case_id, case.state, adapter)
+
+    assert verify_chain(ledger_conn) is None
+    from ledger.audit_log import fetch_case_trajectory
+
+    rows_a = fetch_case_trajectory(ledger_conn, "case-A")
+    rows_b = fetch_case_trajectory(ledger_conn, "case-B")
+    assert all(r["case_id"] == "case-A" for r in rows_a)
+    assert all(r["case_id"] == "case-B" for r in rows_b)
+    assert len(rows_a) + len(rows_b) <= 4  # at most 2 steps recorded per case
+
+
+# --- RazorpayExecutionAdapter (Track A), network mocked --------------------
+
+
+def test_razorpay_adapter_creates_link_and_appends_pending_attempt(monkeypatch):
+    monkeypatch.setattr(
+        "orchestrator.adapters.create_payment_link",
+        lambda **kwargs: {"id": "plink_fake123", "short_url": "https://rzp.io/fake123"},
+    )
+    adapter = RazorpayExecutionAdapter()
+    state = _fresh_state()
+
+    outcome = adapter.execute(state, Action.FULL_PAYMENT_LINK, case_id="pay_fakecase1")
+
+    assert isinstance(outcome, ExecutionOutcome)
+    assert outcome.execution_result["pending_outcome"] is True
+    assert outcome.execution_result["payment_link_id"] == "plink_fake123"
+    assert len(outcome.new_state.history) == 1
+    assert outcome.new_state.history[0].success is False  # placeholder, per module docstring
+    assert outcome.resolved is False  # not exhausted, not yet confirmed
+
+
+def test_razorpay_adapter_nudge_is_logged_noop(monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "orchestrator.adapters.create_payment_link", lambda **kwargs: called.append(kwargs) or {}
+    )
+    adapter = RazorpayExecutionAdapter()
+    state = _fresh_state()
+
+    outcome = adapter.execute(state, Action.RECOVERY_NUDGE, case_id="pay_fakecase2")
+
+    assert called == []  # never touched the payment-link API
+    assert outcome.execution_result["channel"] == "none (logged only)"
+
+
+# --- webhook route decision routing ----------------------------------------
+
+
+WEBHOOK_SECRET = "test_webhook_secret"
+
+
+def _signed_post(client, payload: dict):
+    raw_body = json.dumps(payload, sort_keys=True).encode("utf-8")
+    signature = hmac.new(WEBHOOK_SECRET.encode(), raw_body, hashlib.sha256).hexdigest()
+    return client.post(
+        "/webhooks/razorpay",
+        data=raw_body,
+        headers={"Content-Type": "application/json", "X-Razorpay-Signature": signature},
+    )
+
+
+@pytest.fixture
+def webhook_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", WEBHOOK_SECRET)
+    monkeypatch.setattr(
+        "orchestrator.adapters.create_payment_link",
+        lambda **kwargs: {"id": "plink_webhook_test", "short_url": "https://rzp.io/webhook_test"},
+    )
+    from api.main import app
+    from api.routes import webhooks
+
+    monkeypatch.setattr(webhooks, "LEDGER_DB_PATH", str(tmp_path / "ledger.db"))
+    monkeypatch.setattr(webhooks, "ORCHESTRATOR_DB_PATH", str(tmp_path / "orch.db"))
+    # Real Track A adapter, network mocked above - a real payment.failed
+    # attempt is pending (unresolved) until a separate payment_link.paid
+    # webhook confirms it, exactly like production. Using
+    # SimulatedExecutionAdapter here instead would non-deterministically
+    # resolve the case on the FIRST webhook (Track B knows outcomes
+    # synchronously), which is exactly the asymmetry this route exists to
+    # test - see orchestrator/adapters.py.
+    app.dependency_overrides[webhooks.get_execution_adapter] = lambda: RazorpayExecutionAdapter()
+    yield TestClient(app), tmp_path
+    app.dependency_overrides.clear()
+
+
+def test_webhook_payment_failed_runs_a_decision_step(webhook_client):
+    client, tmp_path = webhook_client
+    payload = {
+        "entity": "event",
+        "event": "payment.failed",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_test_case_1",
+                    "amount": 250_000,
+                    "error_reason": "insufficient_funds",
+                }
+            }
+        },
+    }
+
+    resp = _signed_post(client, payload)
+    assert resp.status_code == 200
+
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    case = case_store.get_case(case_conn, "pay_test_case_1")
+    assert case is not None
+    assert case.state.static_context.decline_code == DeclineCode.INSUFFICIENT_FUNDS
+
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    assert verify_chain(ledger_conn) is None
+    rows = ledger_conn.execute("SELECT * FROM ledger_events WHERE case_id = ?", ("pay_test_case_1",)).fetchall()
+    assert len(rows) == 1
+
+
+def test_webhook_payment_link_paid_resolves_case(webhook_client):
+    client, tmp_path = webhook_client
+
+    failed_payload = {
+        "entity": "event",
+        "event": "payment.failed",
+        "payload": {
+            "payment": {"entity": {"id": "pay_test_case_2", "amount": 100_000, "error_reason": "bank_timeout"}}
+        },
+    }
+    assert _signed_post(client, failed_payload).status_code == 200
+
+    paid_payload = {
+        "entity": "event",
+        "event": "payment_link.paid",
+        "payload": {
+            "payment_link": {
+                "entity": {"id": "plink_abc", "reference_id": "pay_test_case_2:0"}
+            }
+        },
+    }
+    assert _signed_post(client, paid_payload).status_code == 200
+
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    case = case_store.get_case(case_conn, "pay_test_case_2")
+    assert case.resolved is True
+    assert case.resolution == "SUCCEEDED"
+
+
+def test_webhook_rejects_bad_signature(webhook_client):
+    client, _ = webhook_client
+    raw_body = json.dumps({"event": "payment.failed"}, sort_keys=True).encode("utf-8")
+    resp = client.post(
+        "/webhooks/razorpay",
+        data=raw_body,
+        headers={"Content-Type": "application/json", "X-Razorpay-Signature": "0" * 64},
+    )
+    assert resp.status_code == 400

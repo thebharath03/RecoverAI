@@ -1,6 +1,6 @@
 # Revenue Recovery Agent
 
-**Track B validates that the agent makes near-optimal decisions under a modeled uncertainty distribution — the oracle and the agent are evaluated against the same ground-truth function, which demonstrates decision quality, not real recovered revenue. Track A runs the identical decision loop against real Razorpay test-mode payment links and real webhooks.**
+**Track B validates that the agent makes near-optimal decisions under a modeled uncertainty distribution — the oracle and the agent are evaluated against the same ground-truth function, which demonstrates decision quality, not real recovered revenue. Track A runs the identical decision loop against real Razorpay test-mode payment links, with webhook payloads verified via the exact same HMAC signature scheme Razorpay uses — currently replayed locally rather than delivered live, because webhook registration is currently broken on Razorpay's platform itself (confirmed via their own dashboard error, independent of this project's account, KYC status, or payload — see `docs/PHASE0_SETUP.md`'s "Known blocker" section for the full investigation and the precise live-vs-replayed boundary).**
 
 Built for Track 03, Razorpay Hackathon 2026. Detects failed recurring payments, decides which recovery intervention (if any) to attempt, executes within hard compliance bounds, and logs every decision to a tamper-evident audit ledger.
 
@@ -16,7 +16,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 5 — Economic layer
 - [x] Phase 6 — Decision gates
 - [x] Phase 7 — Audit ledger
-- [ ] Phase 8 — Orchestration
+- [x] Phase 8 — Orchestration
 - [ ] Phase 9 — Evaluation & scorecard
 - [ ] Phase 10 — Dashboard
 - [ ] Phase 11 — Testing & hardening
@@ -38,7 +38,18 @@ Unlike the constants above, these are reasoned defaults calibrated by judgment, 
 
 ## Audit ledger (ledger/)
 
-Hash-chained: `entry_hash = SHA256(canonical_json(row) + prev_hash)`. This is **tamper-evident, not tamper-proof** — `verify_chain()` makes silent tampering detectable, it does not prevent someone with direct database access from rewriting the whole chain including the hashes. Pretty-print any ledger file end to end with `python -m ledger.audit_log <db_path>`.
+Hash-chained: `entry_hash = SHA256(canonical_json(row) + prev_hash)`. This is **tamper-evident, not tamper-proof** — `verify_chain()` makes silent tampering detectable, it does not prevent someone with direct database access from rewriting the whole chain including the hashes. Pretty-print any ledger file end to end with `python -m ledger.audit_log <db_path>` (add `--case-id <id>` to filter the printout to one case — the chain itself is still verified over the whole file).
+
+## Orchestration (orchestrator/)
+
+Formalizes the score → autonomy gate → policy gate → staleness gate → execute → ledger sequence Phase 7 proved end to end, generalized to run one case at a time, driven by webhook events:
+
+- `orchestrator/adapters.py` — the dual-track `ExecutionAdapter`. `SimulatedExecutionAdapter` (Track B) wraps `env.step()` and knows the outcome the instant it returns. `RazorpayExecutionAdapter` (Track A) creates a real test-mode Payment Link and does **not** know the outcome synchronously — a real payment confirmation only arrives later as a `payment_link.paid` webhook.
+- `orchestrator/case_store.py` — persists each case's `State` between webhook calls (one HTTP request per event has no memory of the last).
+- `orchestrator/approvals.py` — the queue `HOLD_FOR_APPROVAL` decisions sit in until a human resolves them; `scripts/resolve_approval.py` is the interim way to do that before the Phase 10 dashboard exists.
+- `orchestrator/loop.py` — ties the above together as `run_step()` (one case, one decision), `resolve_external_success()` (a `payment_link.paid` webhook closing out a Track A case), and `resolve_approval_and_execute()` (a resolved approval firing the held action).
+
+`api/routes/webhooks.py` routes `payment.failed` into `run_step()` and `payment_link.paid` into `resolve_external_success()`. Both are currently exercised via `scripts/replay_webhook.py`, not live delivery — see the platform-side webhook-registration blocker under Phase 0 quick start below and `docs/PHASE0_SETUP.md`'s "Phase 8 live-verification note" for exactly which leg of the round trip is genuinely live (only the outbound Payment Link creation is).
 
 ## Phase 0 — quick start
 

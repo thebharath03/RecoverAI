@@ -55,6 +55,7 @@ def _autonomy_json(result) -> dict:
 def _run_one_trajectory(conn, env, seed) -> State:
     state = env.reset(seed=seed)
     rng = random.Random(seed)
+    case_id = f"case-seed-{seed}"
 
     for _ in range(MAX_ATTEMPTS):
         candidates = {}
@@ -71,6 +72,7 @@ def _run_one_trajectory(conn, env, seed) -> State:
             write(
                 conn,
                 DecisionEvent(
+                    case_id=case_id,
                     state_snapshot=_state_snapshot(state),
                     all_candidate_scores=candidates,
                     uncertainty_values=uncertainties,
@@ -92,6 +94,7 @@ def _run_one_trajectory(conn, env, seed) -> State:
             write(
                 conn,
                 DecisionEvent(
+                    case_id=case_id,
                     state_snapshot=_state_snapshot(state),
                     all_candidate_scores=candidates,
                     uncertainty_values=uncertainties,
@@ -111,6 +114,7 @@ def _run_one_trajectory(conn, env, seed) -> State:
             write(
                 conn,
                 DecisionEvent(
+                    case_id=case_id,
                     state_snapshot=_state_snapshot(state),
                     all_candidate_scores=candidates,
                     uncertainty_values=uncertainties,
@@ -130,6 +134,7 @@ def _run_one_trajectory(conn, env, seed) -> State:
         write(
             conn,
             DecisionEvent(
+                case_id=case_id,
                 state_snapshot=_state_snapshot(state),
                 all_candidate_scores=candidates,
                 uncertainty_values=uncertainties,
@@ -223,6 +228,7 @@ def test_blocked_decision_is_recorded_without_execution(tmp_path):
     write(
         conn,
         DecisionEvent(
+            case_id="case-max-attempts",
             state_snapshot=_state_snapshot(state),
             all_candidate_scores={},
             uncertainty_values={},

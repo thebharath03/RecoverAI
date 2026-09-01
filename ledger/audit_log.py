@@ -10,11 +10,12 @@ HASH CHAIN: entry_hash = SHA256(canonical_json(row_without_hashes) +
 prev_hash). Canonical JSON = sorted keys, fixed (',', ':') separators, so
 two calls given equal dicts always serialize identically.
 
-SCOPE NOTE: this module holds one continuous chain. Grouping rows into
-per-case trajectories when multiple cases interleave is Phase 8's
-orchestrator concern (a case_id isn't in the schema the phase plan
-specifies) - for now, pretty_print_trajectory() and verify_chain() both
-walk the whole ledger, matching a single-case-at-a-time ledger file.
+SCOPE NOTE (Phase 8): case_id groups rows into per-case trajectories now
+that orchestrator/loop.py can interleave multiple cases through one ledger
+file. It is part of the hashed row like every other field, so interleaving
+does not weaken tamper-evidence - verify_chain() still walks the ENTIRE
+file as one chain; fetch_case_trajectory() below filters by case_id for
+display only.
 
 INTEGRATION: every gate decision and execution should call write() at
 decision time, not be reconstructed afterward from other logs - see
@@ -60,6 +61,7 @@ class DecisionEvent:
     exactly, minus event_id/timestamp/prev_hash/entry_hash, which write()
     fills in."""
 
+    case_id: str
     state_snapshot: dict
     all_candidate_scores: dict
     uncertainty_values: dict
@@ -80,6 +82,7 @@ def write(conn: sqlite3.Connection, event: DecisionEvent) -> str:
 
     row = {
         "timestamp": timestamp,
+        "case_id": event.case_id,
         "state_snapshot": event.state_snapshot,
         "all_candidate_scores": event.all_candidate_scores,
         "uncertainty_values": event.uncertainty_values,
@@ -97,14 +100,15 @@ def write(conn: sqlite3.Connection, event: DecisionEvent) -> str:
     conn.execute(
         """
         INSERT INTO ledger_events (
-            timestamp, state_snapshot, all_candidate_scores, uncertainty_values,
+            timestamp, case_id, state_snapshot, all_candidate_scores, uncertainty_values,
             autonomy_gate_result, policy_gate_result, policy_gate_reason,
             staleness_check_result, chosen_action, execution_result,
             resulting_state_version, prev_hash, entry_hash
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             timestamp,
+            event.case_id,
             _canonical_json(event.state_snapshot),
             _canonical_json(event.all_candidate_scores),
             _canonical_json(event.uncertainty_values),
@@ -130,6 +134,7 @@ def _recompute_hash(row: sqlite3.Row) -> str:
     prev_hash link."""
     row_dict = {
         "timestamp": row["timestamp"],
+        "case_id": row["case_id"],
         "state_snapshot": json.loads(row["state_snapshot"]),
         "all_candidate_scores": json.loads(row["all_candidate_scores"]),
         "uncertainty_values": json.loads(row["uncertainty_values"]),
@@ -163,17 +168,33 @@ def verify_chain(conn: sqlite3.Connection) -> Optional[int]:
     return None
 
 
-def pretty_print_trajectory(conn: sqlite3.Connection) -> None:
+def fetch_case_trajectory(conn: sqlite3.Connection, case_id: str) -> list[sqlite3.Row]:
+    """Rows for one case_id, in event order. Display-only filter - it does
+    not re-verify the chain scoped to just this case, since the chain's
+    tamper-evidence is only meaningful over the whole file (see module
+    docstring)."""
+    return conn.execute(
+        "SELECT * FROM ledger_events WHERE case_id = ? ORDER BY event_id ASC", (case_id,)
+    ).fetchall()
+
+
+def pretty_print_trajectory(conn: sqlite3.Connection, case_id: Optional[str] = None) -> None:
     """Prints the ledger's chain end to end, human-readable, then reports
-    whether verify_chain() finds it clean."""
-    rows = conn.execute("SELECT * FROM ledger_events ORDER BY event_id ASC").fetchall()
+    whether verify_chain() finds it clean. case_id, if given, only narrows
+    which rows are PRINTED - verify_chain() below always runs over the
+    whole file, since a per-case slice can't attest to tamper-evidence on
+    its own."""
+    if case_id is not None:
+        rows = fetch_case_trajectory(conn, case_id)
+    else:
+        rows = conn.execute("SELECT * FROM ledger_events ORDER BY event_id ASC").fetchall()
     if not rows:
         print("(empty ledger)")
         return
 
     for row in rows:
         reason_suffix = f" ({row['policy_gate_reason']})" if row["policy_gate_reason"] else ""
-        print(f"--- event {row['event_id']} @ {row['timestamp']} ---")
+        print(f"--- event {row['event_id']} @ {row['timestamp']} (case_id={row['case_id']}) ---")
         print(f"  chosen_action:           {row['chosen_action']}")
         print(f"  policy_gate_result:      {row['policy_gate_result']}{reason_suffix}")
         print(f"  staleness_check_result:  {row['staleness_check_result']}")
@@ -184,9 +205,11 @@ def pretty_print_trajectory(conn: sqlite3.Connection) -> None:
         print(f"  entry_hash:  {row['entry_hash'][:16]}...")
     print()
 
+    total_events = conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
     broken = verify_chain(conn)
     if broken is None:
-        print(f"Chain verified clean across {len(rows)} events.")
+        print(f"Chain verified clean across {total_events} events in the file"
+              + (f" ({len(rows)} shown for case_id={case_id})." if case_id is not None else "."))
     else:
         print(f"CHAIN BROKEN at event_id={broken}")
 
@@ -194,10 +217,11 @@ def pretty_print_trajectory(conn: sqlite3.Connection) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pretty-print an audit ledger's hash chain")
     parser.add_argument("db_path", help="path to the ledger sqlite file")
+    parser.add_argument("--case-id", default=None, help="only print rows for this case_id (chain is still verified over the whole file)")
     args = parser.parse_args()
 
     conn = connect(args.db_path)
-    pretty_print_trajectory(conn)
+    pretty_print_trajectory(conn, case_id=args.case_id)
 
 
 if __name__ == "__main__":

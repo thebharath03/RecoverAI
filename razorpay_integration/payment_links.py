@@ -41,10 +41,14 @@ def create_payment_link(
         "amount": amount_paise,
         "currency": "INR",
         "description": description,
-        "customer": customer,
         "notify": {"sms": False, "email": False},
         "reminder_enable": False,
     }
+    if customer:
+        # Razorpay rejects an empty {} customer object outright ("incorrect
+        # JSON object received - faulty key: customer") - omit the key
+        # entirely rather than send a value it will reject.
+        payload["customer"] = customer
     if reference_id:
         payload["reference_id"] = reference_id
 

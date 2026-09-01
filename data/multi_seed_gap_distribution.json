@@ -1,0 +1,47 @@
+{
+  "n_cases": 150,
+  "rows": [
+    {
+      "base_seed": 1000000,
+      "agent_total": 34971558,
+      "rule_based_total": 36119076,
+      "oracle_total": 41162500,
+      "gap": -1147518,
+      "gap_pct_of_rb": -3.1770414060426133
+    },
+    {
+      "base_seed": 2000000,
+      "agent_total": 32792321,
+      "rule_based_total": 33747623,
+      "oracle_total": 37324759,
+      "gap": -955302,
+      "gap_pct_of_rb": -2.8307238112740563
+    },
+    {
+      "base_seed": 3000000,
+      "agent_total": 34430346,
+      "rule_based_total": 34732684,
+      "oracle_total": 37329657,
+      "gap": -302338,
+      "gap_pct_of_rb": -0.8704711677335388
+    },
+    {
+      "base_seed": 4000000,
+      "agent_total": 36259352,
+      "rule_based_total": 38452753,
+      "oracle_total": 38575728,
+      "gap": -2193401,
+      "gap_pct_of_rb": -5.704145552335356
+    },
+    {
+      "base_seed": 5000000,
+      "agent_total": 41340471,
+      "rule_based_total": 39847482,
+      "oracle_total": 40947265,
+      "gap": 1492989,
+      "gap_pct_of_rb": 3.7467587035988874
+    }
+  ],
+  "gap_mean_paise": -621114,
+  "gap_stdev_paise": 1363077.2936369015
+}

@@ -55,7 +55,7 @@ Formalizes the score → autonomy gate → policy gate → staleness gate → ex
 
 `eval/run_evaluation.py` runs all four policies — `oracle` (the DP-optimal ceiling, true probabilities), `learned_agent`, `rule_based_dunning`, and `static_retry` — through `env/generate_dataset.py`'s shared `rollout()`, one identical seed per case per policy, so every policy faces the same cases and only how each one acts differs. Financial scoring sums `decision/ev.py`'s `sunk_cost()` over every attempt actually fired (not just the last one) against `gross_recovered_paise()` on the final outcome — see `eval/run_evaluation.py:score_trace()`.
 
-**Headline metric**: the learned agent's total net recovered as a percentage of the oracle's — this is the number that validates `policies/learned_agent.py`'s deliberate single-step-EV simplification rather than hiding it. A 300-case run (`python -m eval.run_evaluation`, written to `data/scorecard.json`):
+A 300-case run (`python -m eval.run_evaluation`, written to `data/scorecard.json`):
 
 | policy | recovery rate | total net recovered | % of oracle ceiling |
 |---|---:|---:|---:|
@@ -64,7 +64,7 @@ Formalizes the score → autonomy gate → policy gate → staleness gate → ex
 | rule_based_dunning | 62.0% | ₹7,45,786 | 91.7% |
 | static_retry | 46.0% | ₹6,12,039 | 75.2% |
 
-(One run's numbers, not a guaranteed ordering — the oracle only maximizes *expected* value, so at smaller sample sizes it can occasionally trail a strong heuristic like `rule_based_dunning` by chance; `tests/test_evaluation.py` only asserts oracle's stable, wide margin over `static_retry`, not a strict ranking against every baseline.)
+**This table alone overstates the agent's edge over the heuristic baseline — `rule_based_dunning` is fractionally AHEAD of `learned_agent` even in this one run.** A multi-seed distribution (5 runs) and an uncertainty-decile breakdown in `eval/README.md` confirm that's not a fluke of this particular seed: the agent-vs-`rule_based_dunning` gap averages **-1.77%** across seeds with a standard deviation (3.53%) larger than the mean, and the gap does not concentrate in high-uncertainty decisions either. Read `eval/README.md` before citing this comparison anywhere — the honest claim is that `learned_agent` and `rule_based_dunning` are statistically indistinguishable in this environment, both clearly ahead of `static_retry`'s floor, with the agent's real differentiators being calibrated uncertainty (the autonomy gate) and an auditable decision trail (the ledger), not raw recovered revenue. `tests/test_evaluation.py` only asserts oracle's stable, wide margin over `static_retry` — not a strict ranking against every baseline, for the same reason.
 
 ## Phase 0 — quick start
 

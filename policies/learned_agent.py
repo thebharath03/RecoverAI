@@ -8,8 +8,15 @@ would get baked into the value of an earlier decision. The oracle
 (policies/oracle.py) is allowed a full lookahead because it uses TRUE
 probabilities, where compounding isn't a risk. The story for judges: the
 agent is deliberately simple, and stays within a stated percentage of the
-DP-optimal ceiling - see eval/run_evaluation.py's headline metric - which
-validates the simplification rather than hiding it.
+DP-optimal ceiling - see eval/run_evaluation.py's scorecard. That
+percentage is close to rule_based_dunning's own, not clearly better - see
+eval/README.md for the multi-seed/uncertainty-decile analysis showing the
+agent does not reliably outperform that heuristic baseline on recovered
+revenue in this environment. The myopia simplification is validated by
+NOT being worse than the DP-optimal ceiling by much, not by beating a
+hand-written playbook - the agent's actual differentiators over that
+playbook are calibrated uncertainty (decision/autonomy_gate.py) and an
+auditable decision trail (ledger/), neither of which a fixed playbook has.
 """
 
 from __future__ import annotations

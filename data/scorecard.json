@@ -1,0 +1,49 @@
+{
+  "n_cases": 300,
+  "base_seed": 3000000,
+  "config": "TEST_SHIFT_CONFIG (env/generate_dataset.py)",
+  "scorecards": {
+    "oracle": {
+      "policy_name": "oracle",
+      "n_cases": 300,
+      "recovery_rate": 0.6933333333333334,
+      "mean_gross_recovered_paise": 272036.11333333334,
+      "mean_net_recovered_paise": 271118.78,
+      "total_net_recovered_paise": 81335634,
+      "mean_attempts": 1.9466666666666668
+    },
+    "learned_agent": {
+      "policy_name": "learned_agent",
+      "n_cases": 300,
+      "recovery_rate": 0.65,
+      "mean_gross_recovered_paise": 249331.4,
+      "mean_net_recovered_paise": 248356.4,
+      "total_net_recovered_paise": 74506920,
+      "mean_attempts": 2.0033333333333334
+    },
+    "rule_based_dunning": {
+      "policy_name": "rule_based_dunning",
+      "n_cases": 300,
+      "recovery_rate": 0.62,
+      "mean_gross_recovered_paise": 249456.46333333335,
+      "mean_net_recovered_paise": 248595.46333333335,
+      "total_net_recovered_paise": 74578639,
+      "mean_attempts": 2.263333333333333
+    },
+    "static_retry": {
+      "policy_name": "static_retry",
+      "n_cases": 300,
+      "recovery_rate": 0.46,
+      "mean_gross_recovered_paise": 205174.80666666667,
+      "mean_net_recovered_paise": 204013.14,
+      "total_net_recovered_paise": 61203942,
+      "mean_attempts": 2.3233333333333333
+    }
+  },
+  "pct_of_oracle_ceiling": {
+    "oracle": 100.0,
+    "learned_agent": 91.60427765276901,
+    "rule_based_dunning": 91.69245425688818,
+    "static_retry": 75.24861981158222
+  }
+}

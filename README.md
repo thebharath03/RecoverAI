@@ -17,7 +17,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 6 — Decision gates
 - [x] Phase 7 — Audit ledger
 - [x] Phase 8 — Orchestration
-- [ ] Phase 9 — Evaluation & scorecard
+- [x] Phase 9 — Evaluation & scorecard
 - [ ] Phase 10 — Dashboard
 - [ ] Phase 11 — Testing & hardening
 - [ ] Phase 12 — Documentation & demo prep
@@ -50,6 +50,21 @@ Formalizes the score → autonomy gate → policy gate → staleness gate → ex
 - `orchestrator/loop.py` — ties the above together as `run_step()` (one case, one decision), `resolve_external_success()` (a `payment_link.paid` webhook closing out a Track A case), and `resolve_approval_and_execute()` (a resolved approval firing the held action).
 
 `api/routes/webhooks.py` routes `payment.failed` into `run_step()` and `payment_link.paid` into `resolve_external_success()`. Both are currently exercised via `scripts/replay_webhook.py`, not live delivery — see the platform-side webhook-registration blocker under Phase 0 quick start below and `docs/PHASE0_SETUP.md`'s "Phase 8 live-verification note" for exactly which leg of the round trip is genuinely live (only the outbound Payment Link creation is).
+
+## Evaluation & scorecard (eval/)
+
+`eval/run_evaluation.py` runs all four policies — `oracle` (the DP-optimal ceiling, true probabilities), `learned_agent`, `rule_based_dunning`, and `static_retry` — through `env/generate_dataset.py`'s shared `rollout()`, one identical seed per case per policy, so every policy faces the same cases and only how each one acts differs. Financial scoring sums `decision/ev.py`'s `sunk_cost()` over every attempt actually fired (not just the last one) against `gross_recovered_paise()` on the final outcome — see `eval/run_evaluation.py:score_trace()`.
+
+**Headline metric**: the learned agent's total net recovered as a percentage of the oracle's — this is the number that validates `policies/learned_agent.py`'s deliberate single-step-EV simplification rather than hiding it. A 300-case run (`python -m eval.run_evaluation`, written to `data/scorecard.json`):
+
+| policy | recovery rate | total net recovered | % of oracle ceiling |
+|---|---:|---:|---:|
+| oracle | 69.3% | ₹8,13,356 | 100.0% |
+| learned_agent | 65.0% | ₹7,45,069 | 91.6% |
+| rule_based_dunning | 62.0% | ₹7,45,786 | 91.7% |
+| static_retry | 46.0% | ₹6,12,039 | 75.2% |
+
+(One run's numbers, not a guaranteed ordering — the oracle only maximizes *expected* value, so at smaller sample sizes it can occasionally trail a strong heuristic like `rule_based_dunning` by chance; `tests/test_evaluation.py` only asserts oracle's stable, wide margin over `static_retry`, not a strict ranking against every baseline.)
 
 ## Phase 0 — quick start
 

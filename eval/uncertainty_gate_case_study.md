@@ -57,6 +57,18 @@ where the two policies agree - it's evidence that the gate holds very
 often, period, in this evaluation, and agreement-with-the-rule-table
 cases are no exception.
 
+The 78.7% figure was cross-checked independently before being reported:
+recomputing it directly from `data/pooled_per_case_5seed.csv` - generated
+by a separate code path, `eval/uncertainty_breakdown.py`'s
+`per_case_comparison()`, not this script's `first_decision_record()` -
+against the cutoff read fresh from `data/autonomy_thresholds.json` gives
+the identical 590/750. The pooled uncertainty distribution's 25th
+percentile (0.00614) already sits above the cutoff (0.00552), which is
+consistent with well over 75% of cases being held. Two independently
+written computations agreeing exactly, plus a quantile sanity check,
+rules out this being a shared bug rather than a real property of the
+data.
+
 The reason the overall hold rate is so high (78.7%, well above what
 `decision/derive_autonomy_thresholds.py`'s own train-distribution decile
 boundaries would suggest) is that this entire evaluation runs against

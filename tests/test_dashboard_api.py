@@ -1,0 +1,152 @@
+"""Phase 10 exit criterion: the dashboard's read/action API - cases,
+approvals, scorecard - works against the same FastAPI app webhooks.py
+already covers in tests/test_orchestrator.py, with a fresh sqlite db per
+test via dependency overrides.
+"""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from decision import autonomy_gate
+from env.simulator import DeclineCode, State, StaticContext
+from ledger.audit_log import connect as ledger_connect
+from orchestrator import approvals as approvals_store
+from orchestrator import case_store, loop
+from orchestrator.adapters import SimulatedExecutionAdapter
+
+
+def _fresh_state(amount_paise=300_000, decline_code=DeclineCode.OTHER, tenure_days=400) -> State:
+    return State(
+        static_context=StaticContext(amount_paise=amount_paise, decline_code=decline_code, tenure_days=tenure_days),
+        history=(),
+        elapsed_hours=5.0,
+        version=0,
+    )
+
+
+@pytest.fixture
+def dashboard_client(tmp_path):
+    # FastAPI's Depends(callable) binds the callable OBJECT at route
+    # registration time (import time) - monkeypatching api.db's attributes
+    # afterward would not reach already-registered routes. The correct
+    # override point is app.dependency_overrides, keyed by that same
+    # callable object - cases.py/approvals.py all import the identical
+    # get_*_conn functions from api.db, so overriding them here once
+    # covers every route that depends on them.
+    from api import db
+    from api.main import app
+    from api.routes.webhooks import get_execution_adapter
+
+    ledger_path = str(tmp_path / "ledger.db")
+    orch_path = str(tmp_path / "orch.db")
+
+    app.dependency_overrides[db.get_ledger_conn] = lambda: ledger_connect(ledger_path)
+    app.dependency_overrides[db.get_case_conn] = lambda: case_store.connect(orch_path)
+    app.dependency_overrides[db.get_approval_conn] = lambda: approvals_store.connect(orch_path)
+    app.dependency_overrides[get_execution_adapter] = lambda: SimulatedExecutionAdapter()
+    yield TestClient(app), ledger_path, orch_path
+    app.dependency_overrides.clear()
+
+
+def test_list_cases_empty_then_populated(dashboard_client):
+    client, _, orch_path = dashboard_client
+    assert client.get("/cases").json() == []
+
+    conn = case_store.connect(orch_path)
+    case_store.create_case(conn, "case-1", "B", _fresh_state())
+
+    resp = client.get("/cases")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 1
+    assert body[0]["case_id"] == "case-1"
+    assert body[0]["decline_code"] == "OTHER"
+    assert body[0]["resolved"] is False
+
+
+def test_get_one_case_404_when_missing(dashboard_client):
+    client, _, _ = dashboard_client
+    resp = client.get("/cases/does-not-exist")
+    assert resp.status_code == 404
+
+
+def test_get_case_ledger_reflects_a_real_decision(dashboard_client):
+    client, ledger_path, orch_path = dashboard_client
+    ledger_conn = ledger_connect(ledger_path)
+    case_conn = case_store.connect(orch_path)
+    approval_conn = approvals_store.connect(orch_path)
+    adapter = SimulatedExecutionAdapter()
+
+    case_id = "case-ledger-1"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+
+    resp = client.get(f"/cases/{case_id}/ledger")
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert len(rows) == 1
+    assert rows[0]["case_id"] == case_id
+    assert "entry_hash" in rows[0]
+
+
+def test_pending_approvals_lifecycle(dashboard_client, monkeypatch):
+    client, ledger_path, orch_path = dashboard_client
+    ledger_conn = ledger_connect(ledger_path)
+    case_conn = case_store.connect(orch_path)
+    approval_conn = approvals_store.connect(orch_path)
+    adapter = SimulatedExecutionAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "case-hold-1"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+    assert held.approval_id is not None
+
+    pending = client.get("/approvals/pending").json()
+    assert len(pending) == 1
+    assert pending[0]["approval_id"] == held.approval_id
+    assert pending[0]["case_id"] == case_id
+
+    resp = client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["executed"] is True
+
+    assert client.get("/approvals/pending").json() == []
+
+
+def test_resolve_unknown_approval_404s(dashboard_client):
+    client, _, _ = dashboard_client
+    resp = client.post("/approvals/999999/resolve", json={"approved": True})
+    assert resp.status_code == 404
+
+
+def test_scorecard_endpoint_reads_generated_file(dashboard_client, tmp_path, monkeypatch):
+    client, _, _ = dashboard_client
+    from api.routes import scorecard as scorecard_route
+
+    scorecard_path = tmp_path / "scorecard.json"
+    scorecard_path.write_text(json.dumps({"n_cases": 5, "scorecards": {}}))
+    monkeypatch.setattr(scorecard_route, "SCORECARD_PATH", str(scorecard_path))
+
+    resp = client.get("/scorecard")
+    assert resp.status_code == 200
+    assert resp.json()["n_cases"] == 5
+
+
+def test_scorecard_endpoint_404_when_not_generated(dashboard_client, tmp_path, monkeypatch):
+    client, _, _ = dashboard_client
+    from api.routes import scorecard as scorecard_route
+
+    monkeypatch.setattr(scorecard_route, "SCORECARD_PATH", str(tmp_path / "missing.json"))
+
+    resp = client.get("/scorecard")
+    assert resp.status_code == 404

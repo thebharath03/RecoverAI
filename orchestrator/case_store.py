@@ -158,3 +158,10 @@ def get_or_create_case(
     if existing is not None:
         return existing
     return create_case(conn, case_id, track, new_state_factory(), customer=customer)
+
+
+def list_cases(conn: sqlite3.Connection) -> list[CaseRecord]:
+    """All cases, most recently updated first - the dashboard's case list
+    (Phase 10). Not paginated; fine at hackathon-demo scale."""
+    rows = conn.execute("SELECT case_id FROM cases ORDER BY updated_at DESC").fetchall()
+    return [get_case(conn, row["case_id"]) for row in rows]

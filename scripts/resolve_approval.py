@@ -1,9 +1,9 @@
 """Resolve a HOLD_FOR_APPROVAL decision queued by orchestrator/loop.py.
 
-No dashboard exists yet (Phase 10) to give a human an approve/reject
-button, so this is the interim way to actually drive the approval queue
-end to end - same role scripts/replay_webhook.py plays for webhook
-delivery before live registration was available.
+Predates the Phase 10 dashboard's approve/reject button
+(api/routes/approvals.py) - kept as the scriptable/CI-friendly way to
+drive the same orchestrator/loop.resolve_approval_and_execute() path
+without a browser.
 
 Usage:
     python scripts/resolve_approval.py --approval-id 1 --approve
@@ -22,7 +22,8 @@ from dotenv import load_dotenv
 # `ledger` package imports below to resolve.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from api.routes.webhooks import LEDGER_DB_PATH, ORCHESTRATOR_DB_PATH, get_execution_adapter
+from api.db import LEDGER_DB_PATH, ORCHESTRATOR_DB_PATH
+from api.routes.webhooks import get_execution_adapter
 from ledger.audit_log import connect as ledger_connect
 from orchestrator import approvals, case_store, loop
 

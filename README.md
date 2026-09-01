@@ -18,7 +18,7 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 7 — Audit ledger
 - [x] Phase 8 — Orchestration
 - [x] Phase 9 — Evaluation & scorecard
-- [ ] Phase 10 — Dashboard
+- [x] Phase 10 — Dashboard
 - [ ] Phase 11 — Testing & hardening
 - [ ] Phase 12 — Documentation & demo prep
 
@@ -46,7 +46,7 @@ Formalizes the score → autonomy gate → policy gate → staleness gate → ex
 
 - `orchestrator/adapters.py` — the dual-track `ExecutionAdapter`. `SimulatedExecutionAdapter` (Track B) wraps `env.step()` and knows the outcome the instant it returns. `RazorpayExecutionAdapter` (Track A) creates a real test-mode Payment Link and does **not** know the outcome synchronously — a real payment confirmation only arrives later as a `payment_link.paid` webhook.
 - `orchestrator/case_store.py` — persists each case's `State` between webhook calls (one HTTP request per event has no memory of the last).
-- `orchestrator/approvals.py` — the queue `HOLD_FOR_APPROVAL` decisions sit in until a human resolves them; `scripts/resolve_approval.py` is the interim way to do that before the Phase 10 dashboard exists.
+- `orchestrator/approvals.py` — the queue `HOLD_FOR_APPROVAL` decisions sit in until a human resolves them; `scripts/resolve_approval.py` is the scriptable/CI-friendly way to do that, alongside the Phase 10 dashboard's Approvals tab below.
 - `orchestrator/loop.py` — ties the above together as `run_step()` (one case, one decision), `resolve_external_success()` (a `payment_link.paid` webhook closing out a Track A case), and `resolve_approval_and_execute()` (a resolved approval firing the held action).
 
 `api/routes/webhooks.py` routes `payment.failed` into `run_step()` and `payment_link.paid` into `resolve_external_success()`. Both are currently exercised via `scripts/replay_webhook.py`, not live delivery — see the platform-side webhook-registration blocker under Phase 0 quick start below and `docs/PHASE0_SETUP.md`'s "Phase 8 live-verification note" for exactly which leg of the round trip is genuinely live (only the outbound Payment Link creation is).
@@ -65,6 +65,28 @@ A 300-case run (`python -m eval.run_evaluation`, written to `data/scorecard.json
 | static_retry | 46.0% | ₹6,12,039 | 75.2% |
 
 **This table alone overstates the agent's edge over the heuristic baseline — `rule_based_dunning` is fractionally AHEAD of `learned_agent` even in this one run.** A multi-seed distribution (5 runs) and an uncertainty-decile breakdown in `eval/README.md` confirm that's not a fluke of this particular seed: the agent-vs-`rule_based_dunning` gap averages **-1.77%** across seeds with a standard deviation (3.53%) larger than the mean, and the gap does not concentrate in high-uncertainty decisions either. Read `eval/README.md` before citing this comparison anywhere — the honest claim is that `learned_agent` and `rule_based_dunning` are statistically indistinguishable in this environment, both clearly ahead of `static_retry`'s floor, with the agent's real differentiators being calibrated uncertainty (the autonomy gate) and an auditable decision trail (the ledger), not raw recovered revenue. `tests/test_evaluation.py` only asserts oracle's stable, wide margin over `static_retry` — not a strict ranking against every baseline, for the same reason.
+
+## Dashboard (dashboard/, api/routes/{cases,approvals,scorecard}.py)
+
+A small Vite + React app with three tabs, backed by a read/action API:
+
+- **Cases** — every case (`GET /cases`), click through to a case's full
+  hash-chained ledger trajectory (`GET /cases/{case_id}/ledger`), expandable
+  per decision event.
+- **Approvals** — every `HOLD_FOR_APPROVAL` decision currently queued
+  (`GET /approvals/pending`), with Approve/Reject buttons that call
+  `POST /approvals/{id}/resolve` - the exact same
+  `orchestrator/loop.resolve_approval_and_execute()` path
+  `scripts/resolve_approval.py` uses, not a second implementation of it.
+- **Scorecard** — the last `eval/run_evaluation.py` output (`GET /scorecard`),
+  including the same "don't over-read this table" caveat this README's
+  Evaluation section states, so the caveat travels with the number wherever
+  it's shown.
+
+Dev: `cd dashboard && npm install && npm run dev` (proxies API calls to
+`localhost:8000` - run `uvicorn api.main:app --port 8000` alongside it).
+Production: `npm run build` in `dashboard/`, then `api/main.py` serves
+`dashboard/dist/` directly at `/` - one process, no separate static host.
 
 ## Phase 0 — quick start
 

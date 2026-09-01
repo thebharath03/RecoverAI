@@ -117,6 +117,13 @@ def get_pending_for_case(conn: sqlite3.Connection, case_id: str) -> list[Approva
     return [_row_to_record(r) for r in rows]
 
 
+def list_pending(conn: sqlite3.Connection) -> list[ApprovalRecord]:
+    """All PENDING approvals across every case, oldest first - the
+    dashboard's approval queue (Phase 10)."""
+    rows = conn.execute("SELECT * FROM approvals WHERE status = 'PENDING' ORDER BY approval_id ASC").fetchall()
+    return [_row_to_record(r) for r in rows]
+
+
 def resolve_approval(conn: sqlite3.Connection, approval_id: int, approved: bool) -> tuple[ApprovalRecord, StalenessResult]:
     """Marks a pending approval APPROVED/REJECTED - unless its TTL already
     elapsed, in which case it's forced to EXPIRED regardless of what the

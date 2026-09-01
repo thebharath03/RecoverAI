@@ -31,6 +31,7 @@ import time
 
 from fastapi import APIRouter, Depends, Request, Response
 
+from api.db import LEDGER_DB_PATH, ORCHESTRATOR_DB_PATH
 from env.simulator import DeclineCode, State, StaticContext
 from ledger import audit_log
 from orchestrator import approvals, case_store, loop
@@ -40,9 +41,6 @@ from razorpay_integration.webhook_verify import verify_signature
 
 logger = logging.getLogger("razorpay.webhooks")
 router = APIRouter()
-
-LEDGER_DB_PATH = os.environ.get("LEDGER_DB_PATH", "data/ledger.db")
-ORCHESTRATOR_DB_PATH = os.environ.get("ORCHESTRATOR_DB_PATH", "data/orchestrator.db")
 
 DEFAULT_TENURE_DAYS = 365  # see module docstring's scope note
 

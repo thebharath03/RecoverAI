@@ -1,7 +1,11 @@
 # Phase 0 Setup — Live Razorpay Webhook
 
 Steps to complete the live round-trip that only you can do (needs your own
-Razorpay account and a public tunnel).
+Razorpay account and a public tunnel). Despite the name, this file covers
+two things: the original Phase 0 webhook-signature setup below, and (at
+the bottom) the "Phase 8 live-verification note" - exactly which parts of
+the full orchestrator round trip are genuinely live vs. locally replayed.
+Read that note before describing any webhook flow as "live" anywhere.
 
 ## Known blocker: webhook registration fails - confirmed platform-side on Razorpay's end
 

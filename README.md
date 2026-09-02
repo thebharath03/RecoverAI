@@ -1,12 +1,27 @@
 # Revenue Recovery Agent
 
-**Track B validates that the agent makes near-optimal decisions under a modeled uncertainty distribution — the oracle and the agent are evaluated against the same ground-truth function, which demonstrates decision quality, not real recovered revenue. Track A runs the identical decision loop against real Razorpay test-mode payment links, with webhook payloads verified via the exact same HMAC signature scheme Razorpay uses — currently replayed locally rather than delivered live, because webhook registration is currently broken on Razorpay's platform itself (confirmed via their own dashboard error, independent of this project's account, KYC status, or payload — see `docs/PHASE0_SETUP.md`'s "Known blocker" section for the full investigation and the precise live-vs-replayed boundary).**
+Built for Track 03, Razorpay Hackathon 2026. When a recurring payment fails, this agent decides which recovery intervention (if any) to attempt — a full-amount retry, a partial-amount ask, a discounted link, or a plain reminder — executes within hard regulatory and business compliance bounds, and logs every decision to a tamper-evident audit ledger. A human approves any decision the model itself is uncertain about before it fires.
 
-Built for Track 03, Razorpay Hackathon 2026. Detects failed recurring payments, decides which recovery intervention (if any) to attempt, executes within hard compliance bounds, and logs every decision to a tamper-evident audit ledger.
+The project is evaluated two ways:
 
-This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEMENTATION_PLAN.md` for the full plan.
+- **Track B** (decision quality): the agent and a DP-optimal oracle are run against the same modeled ground-truth function, so the comparison is about decision-making, not real revenue. See "Evaluation & scorecard" below — and read it in full before quoting any number from it, since the honest result is more nuanced than a single headline percentage suggests.
+- **Track A** (real integration): the identical decision loop runs against real Razorpay test-mode Payment Links, with webhook payloads verified via the exact HMAC scheme Razorpay uses. Inbound webhook delivery is currently replayed locally rather than live — Razorpay's own dashboard confirms this is a platform-side issue on their end, unrelated to this project (see `docs/PHASE0_SETUP.md`'s "Known blocker" section) — while the outbound Payment Link creation is genuinely live.
+
+## Try it
+
+```bash
+pip install -r requirements.txt
+pytest                                          # 83 tests, ~90s
+python -m eval.run_evaluation                   # writes data/scorecard.json
+uvicorn api.main:app --reload --port 8000       # API (+ dashboard, once built)
+python scripts/replay_webhook.py                # simulate a failed payment
+```
+
+Then open `http://localhost:8000/` for the dashboard (build it first: `cd dashboard && npm install && npm run build`), or see `docs/PHASE0_SETUP.md` for the full live-Razorpay walkthrough including the webhook-registration caveat above.
 
 ## Status
+
+All 12 build phases are complete:
 
 - [x] Phase 0 — Track A skeleton (Razorpay webhook + signature verification)
 - [x] Phase 1 — Environment & ground truth
@@ -20,7 +35,9 @@ This README is filled in incrementally, phase by phase. See `docs/PHASED_IMPLEME
 - [x] Phase 9 — Evaluation & scorecard
 - [x] Phase 10 — Dashboard
 - [x] Phase 11 — Testing & hardening
-- [ ] Phase 12 — Documentation & demo prep
+- [x] Phase 12 — Documentation & demo prep
+
+The sections below are a tour of the system layer by layer, roughly in build order. For a live walkthrough sequence, start with "Try it" above.
 
 ## Regulatory constants (config/constants.py)
 
@@ -49,7 +66,7 @@ Formalizes the score → autonomy gate → policy gate → staleness gate → ex
 - `orchestrator/approvals.py` — the queue `HOLD_FOR_APPROVAL` decisions sit in until a human resolves them; `scripts/resolve_approval.py` is the scriptable/CI-friendly way to do that, alongside the Phase 10 dashboard's Approvals tab below.
 - `orchestrator/loop.py` — ties the above together as `run_step()` (one case, one decision), `resolve_external_success()` (a `payment_link.paid` webhook closing out a Track A case), and `resolve_approval_and_execute()` (a resolved approval firing the held action).
 
-`api/routes/webhooks.py` routes `payment.failed` into `run_step()` and `payment_link.paid` into `resolve_external_success()`. Both are currently exercised via `scripts/replay_webhook.py`, not live delivery — see the platform-side webhook-registration blocker under Phase 0 quick start below and `docs/PHASE0_SETUP.md`'s "Phase 8 live-verification note" for exactly which leg of the round trip is genuinely live (only the outbound Payment Link creation is).
+`api/routes/webhooks.py` routes `payment.failed` into `run_step()` and `payment_link.paid` into `resolve_external_success()`. Both are currently exercised via `scripts/replay_webhook.py`, not live delivery — see the "Track A" note at the top of this README and `docs/PHASE0_SETUP.md`'s "Phase 8 live-verification note" for exactly which leg of the round trip is genuinely live (only the outbound Payment Link creation is).
 
 ## Evaluation & scorecard (eval/)
 
@@ -116,15 +133,17 @@ Also hardened: a well-signed but malformed-JSON body now 400s instead of
 raising a raw JSON decode error - a valid signature only proves the
 secret matches, not that the signed bytes parse.
 
-## Phase 0 — quick start
+## Full setup (from a clean clone)
+
+The "Try it" commands above assume a working virtualenv and `.env`. From scratch:
 
 ```bash
 python -m venv .venv
 .venv/Scripts/activate       # Windows
 pip install -r requirements.txt
-pytest tests/test_webhook_signature.py -v
+pytest tests/test_webhook_signature.py -v    # Phase 0's own exit criterion
 cp .env.example .env         # fill in real Razorpay test-mode keys
 uvicorn api.main:app --reload --port 8000
 ```
 
-Then see `docs/PHASE0_SETUP.md` for the ngrok + webhook registration steps to do the live round-trip.
+Then see `docs/PHASE0_SETUP.md` for the ngrok + webhook registration steps to attempt the live round-trip (currently blocked platform-side - see that doc's "Known blocker" section before spending time on it).

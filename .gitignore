@@ -15,3 +15,4 @@ dashboard/dist/
 dashboard/build/
 .pytest_cache/
 .coverage
+data/*.db

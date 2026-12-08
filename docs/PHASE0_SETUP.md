@@ -61,8 +61,8 @@ live-verification note" below).
 
 Run it with:
 ```bash
-.venv/Scripts/python.exe scripts/replay_webhook.py
-.venv/Scripts/python.exe scripts/replay_webhook.py --event payment_link.paid --reference-id <case_id>:<attempt_no>
+python scripts/replay_webhook.py
+python scripts/replay_webhook.py --event payment_link.paid --reference-id <case_id>:<attempt_no>
 ```
 
 ## 1. Get test-mode API keys

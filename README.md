@@ -11,7 +11,10 @@ The project is evaluated two ways:
 
 ```bash
 pip install -r requirements.txt
-pytest                                          # 83 tests, ~90s
+cp .env.example .env                            # then paste your Razorpay test keys + webhook secret
+python -m env.generate_dataset                  # writes data/{train,test}.parquet (gitignored)
+python -m modeling.train_action_models          # writes modeling/models/*.joblib (gitignored)
+pytest                                          # ~90s; needs the trained models above
 python -m eval.run_evaluation                   # writes data/scorecard.json
 uvicorn api.main:app --reload --port 8000       # API (+ dashboard, once built)
 python scripts/replay_webhook.py                # simulate a failed payment
@@ -132,6 +135,15 @@ Two real correctness gaps, deferred since Phase 0/8 and closed here:
 Also hardened: a well-signed but malformed-JSON body now 400s instead of
 raising a raw JSON decode error - a valid signature only proves the
 secret matches, not that the signed bytes parse.
+
+## Out of scope (deliberately not built)
+
+- PSI distribution-shift quantification (the train/test shift is configured and histogrammed, not scored)
+- Per-action vs pooled model ablation
+- Autonomy-gate ablation
+- Risk/friction penalty sensitivity tables
+- Three of the five designed concurrency tests (see `tests/README.md`)
+- 1-step-lookahead variant of the learned agent (it is greedy by design)
 
 ## Full setup (from a clean clone)
 

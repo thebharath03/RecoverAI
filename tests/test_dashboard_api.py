@@ -345,3 +345,23 @@ def test_case_list_without_ledger_events_has_no_latest_action(dashboard_client):
     (case,) = client.get("/cases").json()
     assert case["latest_action"] is None
     assert case["held"] is False
+
+
+@pytest.mark.parametrize(
+    "connect",
+    [ledger_connect, case_store.connect, approvals_store.connect],
+    ids=["ledger", "case_store", "approvals"],
+)
+def test_connections_are_usable_from_another_thread(connect, tmp_path):
+    """Regression: FastAPI runs a sync dependency (which opens the sqlite
+    connection) and the endpoint body in DIFFERENT worker threads. With
+    sqlite's default check_same_thread=True, concurrent browser requests to
+    /cases returned 500 ('SQLite objects created in a thread can only be
+    used in that same thread'). Each request has its own connections, used
+    one step at a time, so check_same_thread=False is safe. Deterministic:
+    open in this thread, use in another."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    conn = connect(str(tmp_path / "x.db"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(lambda: conn.execute("SELECT 1").fetchone()[0]).result() == 1

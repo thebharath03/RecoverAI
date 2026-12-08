@@ -44,7 +44,10 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 def connect(db_path: str) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    # check_same_thread=False: FastAPI opens a request's connection in one
+    # worker thread (sync dependency) and uses it in another (endpoint body).
+    # Connections are per-request and used one step at a time, never shared.
+    conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn

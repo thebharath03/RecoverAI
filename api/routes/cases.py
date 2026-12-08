@@ -11,8 +11,9 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.db import get_case_conn, get_ledger_conn
+from api.db import get_approval_conn, get_case_conn, get_ledger_conn
 from ledger.audit_log import fetch_case_trajectory
+from orchestrator.approvals import list_pending
 from orchestrator.case_store import CaseRecord, get_case, list_cases
 
 router = APIRouter(prefix="/cases", tags=["cases"])
@@ -62,9 +63,41 @@ def _ledger_row_to_dict(row) -> dict:
     }
 
 
+def _latest_action_by_case(ledger_conn) -> dict[str, str]:
+    """case_id -> chosen_action of that case's most recent ledger event,
+    skipping the EXTERNAL_SUCCESS_CALLBACK marker (the payment webhook is
+    not an action the agent chose). Straight from the ledger - nothing
+    derived or defaulted."""
+    rows = ledger_conn.execute(
+        """
+        SELECT case_id, chosen_action FROM ledger_events
+        WHERE event_id IN (
+            SELECT MAX(event_id) FROM ledger_events
+            WHERE chosen_action != 'EXTERNAL_SUCCESS_CALLBACK' GROUP BY case_id
+        )
+        """
+    ).fetchall()
+    return {r["case_id"]: r["chosen_action"] for r in rows}
+
+
 @router.get("")
-def list_all_cases(case_conn=Depends(get_case_conn)) -> list[dict]:
-    return [_case_to_dict(c) for c in list_cases(case_conn)]
+def list_all_cases(
+    case_conn=Depends(get_case_conn),
+    ledger_conn=Depends(get_ledger_conn),
+    approval_conn=Depends(get_approval_conn),
+) -> list[dict]:
+    latest = _latest_action_by_case(ledger_conn)
+    pending = {}
+    for a in list_pending(approval_conn):
+        pending.setdefault(a.case_id, a.approval_id)  # oldest pending approval per case
+    out = []
+    for c in list_cases(case_conn):
+        d = _case_to_dict(c)
+        d["latest_action"] = latest.get(c.case_id)
+        d["pending_approval_id"] = pending.get(c.case_id)
+        d["held"] = c.case_id in pending
+        out.append(d)
+    return out
 
 
 @router.get("/{case_id}")

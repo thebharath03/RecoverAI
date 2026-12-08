@@ -30,5 +30,6 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approved }),
     }),
+  verifyLedger: () => request("/ledger/verify"),
   getScorecard: () => request("/scorecard"),
 };

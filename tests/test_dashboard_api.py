@@ -294,3 +294,54 @@ def test_dashboard_mount_serves_dist_built_after_startup(tmp_path, caplog):
     resp = client.get("/")
     assert resp.status_code == 200
     assert "built later" in resp.text
+
+
+# --- Phase 10 polish: ledger verify + case list status ----------------------
+
+
+def test_ledger_verify_empty_clean_then_detects_tampering(dashboard_client, monkeypatch):
+    client, ledger_path, orch_path = dashboard_client
+
+    empty = client.get("/ledger/verify").json()
+    assert empty == {"verified": True, "event_count": 0, "first_broken_event_id": None}
+
+    held, _ = _held_link_approval(dashboard_client, monkeypatch, "case-verify")
+    clean = client.get("/ledger/verify").json()
+    assert clean["verified"] is True
+    assert clean["event_count"] >= 1
+    assert clean["first_broken_event_id"] is None
+
+    conn = ledger_connect(ledger_path)
+    conn.execute("UPDATE ledger_events SET chosen_action = 'TAMPERED' WHERE event_id = 1")
+    conn.commit()
+
+    broken = client.get("/ledger/verify").json()
+    assert broken["verified"] is False
+    assert broken["first_broken_event_id"] == 1
+    assert broken["event_count"] == clean["event_count"]
+
+
+def test_case_list_shows_latest_action_and_held_flag(dashboard_client, monkeypatch):
+    client, _, _ = dashboard_client
+    held, _ = _held_link_approval(dashboard_client, monkeypatch, "case-held-list")
+
+    (case,) = client.get("/cases").json()
+    assert case["case_id"] == "case-held-list"
+    assert case["held"] is True
+    assert case["pending_approval_id"] == held.approval_id
+    assert case["latest_action"] == held.chosen.value
+
+    # Once resolved the HELD flag clears and the executed action is the latest.
+    assert client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True}).status_code == 200
+    (case,) = client.get("/cases").json()
+    assert case["held"] is False
+    assert case["pending_approval_id"] is None
+    assert case["latest_action"] == held.chosen.value
+
+
+def test_case_list_without_ledger_events_has_no_latest_action(dashboard_client):
+    client, _, orch_path = dashboard_client
+    case_store.create_case(case_store.connect(orch_path), "case-no-ledger", "B", _fresh_state())
+    (case,) = client.get("/cases").json()
+    assert case["latest_action"] is None
+    assert case["held"] is False

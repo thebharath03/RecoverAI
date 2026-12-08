@@ -20,12 +20,13 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 logging.basicConfig(level=logging.INFO)
 
-from api.routes import approvals, cases, scorecard, webhooks  # noqa: E402
+from api.routes import approvals, cases, ledger, scorecard, webhooks  # noqa: E402
 
 app = FastAPI(title="Revenue Recovery Agent")
 app.include_router(webhooks.router)
 app.include_router(cases.router)
 app.include_router(approvals.router)
+app.include_router(ledger.router)
 app.include_router(scorecard.router)
 
 

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from decision import autonomy_gate
 from env.simulator import Action, DeclineCode, State, StaticContext
 from ledger.audit_log import connect as ledger_connect
-from ledger.audit_log import verify_chain
+from ledger.audit_log import fetch_case_trajectory, verify_chain
 from orchestrator import approvals, case_store, loop
 from orchestrator.adapters import ExecutionOutcome, RazorpayExecutionAdapter, SimulatedExecutionAdapter
 
@@ -92,6 +92,47 @@ def test_approval_expires_past_ttl_even_if_approved(tmp_path):
     resolved, freshness = approvals.resolve_approval(conn, record.approval_id, approved=True)
     assert not freshness.allowed
     assert resolved.status == "EXPIRED"
+
+
+def test_resolved_approval_cannot_be_resolved_again(tmp_path):
+    """A REJECTED approval must never be flippable to APPROVED later (it
+    would then fire), and a double-click must not overwrite the outcome."""
+    conn = approvals.connect(str(tmp_path / "orch.db"))
+    record = approvals.queue_approval(conn, "case-1", Action.FULL_PAYMENT_LINK.value, scored_at_version=0, ttl_seconds=3600)
+    approvals.resolve_approval(conn, record.approval_id, approved=False)
+
+    with pytest.raises(approvals.ApprovalAlreadyResolvedError):
+        approvals.resolve_approval(conn, record.approval_id, approved=True)
+    assert approvals.get_approval(conn, record.approval_id).status == "REJECTED"
+
+
+def test_failed_execution_reopens_the_approval(tmp_path, monkeypatch):
+    """If executing an approved action raises (e.g. Razorpay keys missing),
+    the approval goes back to PENDING so it can be retried, instead of
+    being stranded as APPROVED-but-never-fired."""
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-reopen"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, SimulatedExecutionAdapter())
+
+    class _ExplodingAdapter:
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        loop.resolve_approval_and_execute(
+            ledger_conn, case_conn, approval_conn, held.approval_id, approved=True, adapter=_ExplodingAdapter()
+        )
+    assert approvals.get_approval(approval_conn, held.approval_id).status == "PENDING"
 
 
 # --- loop.run_step over Track B (simulated) --------------------------------
@@ -206,6 +247,50 @@ def test_resolve_approval_and_execute_does_not_execute_on_rejection(tmp_path, mo
     )
 
     assert result.executed is False
+    assert case_store.get_case(case_conn, case_id).state == state
+
+
+def test_rejected_case_is_stopped_logged_and_cannot_be_approved_afterward(tmp_path, monkeypatch):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    adapter = SimulatedExecutionAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-reject-stop"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, adapter)
+
+    result = loop.resolve_approval_and_execute(
+        ledger_conn, case_conn, approval_conn, held.approval_id, approved=False, adapter=adapter
+    )
+
+    # the case is closed as STOPPED
+    assert result.resolved is True
+    assert result.resolution == "STOPPED"
+    case = case_store.get_case(case_conn, case_id)
+    assert case.resolved is True
+    assert case.resolution == "STOPPED"
+
+    # a ledger row records the rejection, and the chain still verifies
+    rejection_rows = [
+        row for row in fetch_case_trajectory(ledger_conn, case_id)
+        if json.loads(row["execution_result"]).get("reason") == "APPROVAL_REJECTED"
+    ]
+    assert len(rejection_rows) == 1
+    assert json.loads(rejection_rows[0]["execution_result"])["case_resolution"] == "STOPPED"
+    assert verify_chain(ledger_conn) is None
+
+    # approving afterward is refused and nothing executes
+    with pytest.raises(approvals.ApprovalAlreadyResolvedError):
+        loop.resolve_approval_and_execute(
+            ledger_conn, case_conn, approval_conn, held.approval_id, approved=True, adapter=adapter
+        )
     assert case_store.get_case(case_conn, case_id).state == state
 
 

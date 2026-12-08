@@ -123,6 +123,48 @@ def test_pending_approvals_lifecycle(dashboard_client, monkeypatch):
     assert client.get("/approvals/pending").json() == []
 
 
+def test_resolving_an_already_resolved_approval_409s(dashboard_client):
+    client, _, orch_path = dashboard_client
+    conn = approvals_store.connect(orch_path)
+    record = approvals_store.queue_approval(conn, "case-1", "FULL_PAYMENT_LINK", scored_at_version=0, ttl_seconds=3600)
+    approvals_store.resolve_approval(conn, record.approval_id, approved=False)
+
+    resp = client.post(f"/approvals/{record.approval_id}/resolve", json={"approved": True})
+    assert resp.status_code == 409
+
+
+def test_missing_razorpay_keys_is_503_not_404(dashboard_client, monkeypatch):
+    """Regression: a missing RAZORPAY_KEY_ID used to surface as a KeyError
+    that the route's `except KeyError` reported as '404 no approval'."""
+    from api.main import app
+    from api.routes.webhooks import get_execution_adapter
+    from razorpay_integration.payment_links import RazorpayConfigError
+
+    client, ledger_path, orch_path = dashboard_client
+
+    class _NoKeysAdapter:
+        def execute(self, *args, **kwargs):
+            raise RazorpayConfigError("RAZORPAY_KEY_ID is not set")
+
+    app.dependency_overrides[get_execution_adapter] = lambda: _NoKeysAdapter()
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    ledger_conn = ledger_connect(ledger_path)
+    case_conn = case_store.connect(orch_path)
+    approval_conn = approvals_store.connect(orch_path)
+    case_store.create_case(case_conn, "case-nokeys", "B", _fresh_state())
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, "case-nokeys", _fresh_state(), SimulatedExecutionAdapter())
+
+    resp = client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True})
+    assert resp.status_code == 503
+    assert "RAZORPAY_KEY_ID" in resp.json()["detail"]
+    assert approvals_store.get_approval(approval_conn, held.approval_id).status == "PENDING"
+
+
 def test_resolve_unknown_approval_404s(dashboard_client):
     client, _, _ = dashboard_client
     resp = client.post("/approvals/999999/resolve", json={"approved": True})

@@ -25,9 +25,33 @@ import os
 import razorpay
 
 
+class RazorpayConfigError(RuntimeError):
+    """Razorpay API keys are missing or still the .env.example placeholders.
+
+    Deliberately NOT a KeyError: the old os.environ["RAZORPAY_KEY_ID"]
+    lookup raised a bare KeyError, which api/routes/approvals.py's
+    `except KeyError` misreported as "404 no approval with id N" whenever
+    an approval was resolved without keys configured.
+    """
+
+
+def _require_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    # .env.example ships placeholders like "rzp_test_xxxxxxxxxxxx" - treat
+    # an unedited copy the same as a missing key instead of sending it to
+    # Razorpay and getting back an opaque 401.
+    if not value or "xxxx" in value:
+        raise RazorpayConfigError(
+            f"{name} is not set (or is still the .env.example placeholder). "
+            "Copy .env.example to .env and paste your Razorpay test-mode keys - "
+            "see docs/PHASE0_SETUP.md step 1-2."
+        )
+    return value
+
+
 def _client() -> razorpay.Client:
-    key_id = os.environ["RAZORPAY_KEY_ID"]
-    key_secret = os.environ["RAZORPAY_KEY_SECRET"]
+    key_id = _require_env("RAZORPAY_KEY_ID")
+    key_secret = _require_env("RAZORPAY_KEY_SECRET")
     return razorpay.Client(auth=(key_id, key_secret))
 
 

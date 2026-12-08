@@ -95,6 +95,16 @@ nav button.active {
   color: var(--danger);
 }
 
+/* Informational, not a failure - e.g. a double-clicked approval (409). */
+.notice {
+  background: #2563eb1a;
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+}
+
 .case-detail {
   margin-top: 1.5rem;
   border: 1px solid var(--border);

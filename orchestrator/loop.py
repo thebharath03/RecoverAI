@@ -266,8 +266,8 @@ def resolve_approval_and_execute(
     approved: bool,
     adapter: ExecutionAdapter,
 ) -> StepResult:
-    """A human resolves a HOLD_FOR_APPROVAL decision. Rejection or an
-    expired TTL never executes - see decision/staleness_gate.py's stated
+    """A human resolves a HOLD_FOR_APPROVAL decision. Rejection resolves
+    the case as STOPPED. Rejection or an expired TTL never executes - see decision/staleness_gate.py's stated
     design (a late approval resolves to stopped, not a late fire)."""
     record, freshness = approvals.resolve_approval(approval_conn, approval_id, approved)
     case = case_store.get_case(case_conn, record.case_id)
@@ -304,10 +304,22 @@ def resolve_approval_and_execute(
             policy_gate_reason=None,
             staleness_check_result="N/A",
             chosen_action=record.action,
-            execution_result={"executed": False, "reason": "APPROVAL_REJECTED", "approval_id": approval_id},
+            execution_result={
+                "executed": False,
+                "reason": "APPROVAL_REJECTED",
+                "approval_id": approval_id,
+                "case_resolution": "STOPPED",
+            },
             resulting_state_version=case.state.version,
         )
-        return StepResult(executed=False, resolved=False, resolution=None, new_state=case.state, chosen=Action(record.action))
+        # A human said no: the case stops here rather than sitting open with
+        # nothing left to drive it. Re-scoring for a next-best action was
+        # deliberately not chosen - it would reopen attempt-cap and
+        # retry-gap questions this flow doesn't need to answer.
+        case_store.save_case(case_conn, record.case_id, case.state, resolved=True, resolution="STOPPED")
+        return StepResult(
+            executed=False, resolved=True, resolution="STOPPED", new_state=case.state, chosen=Action(record.action)
+        )
 
     stale_result = staleness_gate.check(case.state, scored_at_version=record.scored_at_version)
     if not stale_result.allowed:
@@ -346,7 +358,11 @@ def resolve_approval_and_execute(
         )
         return StepResult(executed=False, resolved=False, resolution=None, new_state=case.state, chosen=action)
 
-    outcome = adapter.execute(case.state, action, case_id=record.case_id, customer=case.customer)
+    try:
+        outcome = adapter.execute(case.state, action, case_id=record.case_id, customer=case.customer)
+    except Exception:
+        approvals.reopen_approval(approval_conn, approval_id)
+        raise
     _write(
         ledger_conn,
         case_id=record.case_id,

@@ -24,6 +24,12 @@ def _load_fold_models(action: Action) -> tuple:
     models = []
     for fold_idx in range(N_FOLDS):
         path = MODELS_DIR / f"{action.value}_fold{fold_idx}.joblib"
+        if not path.exists():
+            # Model files are gitignored, so a fresh clone has none.
+            raise FileNotFoundError(
+                f"{path} not found - trained models aren't committed. Run "
+                "`python -m env.generate_dataset` then `python -m modeling.train_action_models` first."
+            )
         models.append(joblib.load(path))
     return tuple(models)
 

@@ -124,6 +124,13 @@ def list_pending(conn: sqlite3.Connection) -> list[ApprovalRecord]:
     return [_row_to_record(r) for r in rows]
 
 
+class ApprovalAlreadyResolvedError(RuntimeError):
+    """The approval is no longer PENDING - it was already approved,
+    rejected or expired. Re-resolving it must not be allowed: otherwise a
+    REJECTED decision could later be flipped to APPROVED and fire, or a
+    double-click/re-run could overwrite the recorded outcome."""
+
+
 def resolve_approval(conn: sqlite3.Connection, approval_id: int, approved: bool) -> tuple[ApprovalRecord, StalenessResult]:
     """Marks a pending approval APPROVED/REJECTED - unless its TTL already
     elapsed, in which case it's forced to EXPIRED regardless of what the
@@ -136,10 +143,27 @@ def resolve_approval(conn: sqlite3.Connection, approval_id: int, approved: bool)
     record = get_approval(conn, approval_id)
     if record is None:
         raise KeyError(f"no approval with id {approval_id}")
+    if record.status != "PENDING":
+        raise ApprovalAlreadyResolvedError(f"approval {approval_id} is already {record.status}")
 
     freshness = check_approval_freshness(record.as_queued_approval(), now_monotonic=time.time())
     status = "EXPIRED" if not freshness.allowed else ("APPROVED" if approved else "REJECTED")
 
-    conn.execute("UPDATE approvals SET status = ? WHERE approval_id = ?", (status, approval_id))
+    # "AND status = 'PENDING'" makes the transition atomic: two concurrent
+    # resolves can't both pass the check above and both execute.
+    cur = conn.execute(
+        "UPDATE approvals SET status = ? WHERE approval_id = ? AND status = 'PENDING'", (status, approval_id)
+    )
     conn.commit()
+    if cur.rowcount == 0:
+        raise ApprovalAlreadyResolvedError(f"approval {approval_id} was resolved concurrently")
     return get_approval(conn, approval_id), freshness
+
+
+def reopen_approval(conn: sqlite3.Connection, approval_id: int) -> None:
+    """Puts an APPROVED approval back to PENDING. Used when executing the
+    approved action raised (e.g. Razorpay keys not configured), so the
+    decision can be retried instead of being stranded as APPROVED-but-
+    never-fired."""
+    conn.execute("UPDATE approvals SET status = 'PENDING' WHERE approval_id = ? AND status = 'APPROVED'", (approval_id,))
+    conn.commit()

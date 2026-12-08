@@ -15,7 +15,8 @@ from api.db import get_approval_conn, get_case_conn, get_ledger_conn
 from api.routes.webhooks import get_execution_adapter
 from orchestrator import loop
 from orchestrator.adapters import ExecutionAdapter
-from orchestrator.approvals import ApprovalRecord, list_pending
+from orchestrator.approvals import ApprovalAlreadyResolvedError, ApprovalRecord, get_approval, list_pending
+from razorpay_integration.payment_links import RazorpayConfigError
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -51,12 +52,19 @@ def resolve_approval(
     approval_conn=Depends(get_approval_conn),
     adapter: ExecutionAdapter = Depends(get_execution_adapter),
 ) -> dict:
+    # Existence is checked up front rather than via `except KeyError` around
+    # the whole call - that used to turn ANY KeyError raised during
+    # execution (e.g. a missing RAZORPAY_KEY_ID) into a misleading 404.
+    if get_approval(approval_conn, approval_id) is None:
+        raise HTTPException(status_code=404, detail=f"no approval with id {approval_id}")
     try:
         result = loop.resolve_approval_and_execute(
             ledger_conn, case_conn, approval_conn, approval_id, approved=body.approved, adapter=adapter
         )
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"no approval with id {approval_id}")
+    except ApprovalAlreadyResolvedError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except RazorpayConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error))
 
     return {
         "approval_id": approval_id,

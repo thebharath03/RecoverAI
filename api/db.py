@@ -6,13 +6,18 @@ into different defaults for the same two files.
 """
 
 import os
+from pathlib import Path
 
 from ledger import audit_log
 from orchestrator import approvals as approvals_store
 from orchestrator import case_store
 
-LEDGER_DB_PATH = os.environ.get("LEDGER_DB_PATH", "data/ledger.db")
-ORCHESTRATOR_DB_PATH = os.environ.get("ORCHESTRATOR_DB_PATH", "data/orchestrator.db")
+# Defaults are anchored to the repo root, not the current working directory -
+# a bare "data/ledger.db" made uvicorn/scripts launched from any other
+# directory silently create (or fail to open) a different, empty database.
+_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+LEDGER_DB_PATH = os.environ.get("LEDGER_DB_PATH", str(_DATA_DIR / "ledger.db"))
+ORCHESTRATOR_DB_PATH = os.environ.get("ORCHESTRATOR_DB_PATH", str(_DATA_DIR / "orchestrator.db"))
 
 
 def get_ledger_conn():

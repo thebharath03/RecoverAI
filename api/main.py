@@ -12,7 +12,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-load_dotenv()
+# Explicit path: load_dotenv()'s default search can miss the repo-root .env
+# depending on how uvicorn is launched (e.g. --app-dir, or from another cwd).
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 logging.basicConfig(level=logging.INFO)
 

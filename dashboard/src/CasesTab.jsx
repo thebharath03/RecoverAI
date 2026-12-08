@@ -80,13 +80,20 @@ export default function CasesTab() {
   const load = () => {
     api
       .listCases()
-      .then(setCases)
+      .then((list) => {
+        setCases(list);
+        setError(null);
+      })
       .catch((e) => setError(e.message));
   };
 
-  useEffect(load, []);
+  useEffect(() => {
+    load();
+  }, []);
 
-  if (error) return <p className="error">{error}</p>;
+  // Only a failed INITIAL load replaces the tab - a failed Refresh used to
+  // hide the table and the Refresh button with it, forcing a page reload.
+  if (error && cases === null) return <p className="error">{error}</p>;
   if (cases === null) return <p>Loading…</p>;
 
   return (
@@ -95,6 +102,7 @@ export default function CasesTab() {
         <button onClick={load}>Refresh</button>
         <span className="count">{cases.length} case{cases.length === 1 ? "" : "s"}</span>
       </div>
+      {error && <p className="error">Couldn't refresh the list: {error}</p>}
       {cases.length === 0 ? (
         <p>No cases yet. Replay a webhook (scripts/replay_webhook.py) to create one.</p>
       ) : (

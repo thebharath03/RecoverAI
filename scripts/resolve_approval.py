@@ -22,6 +22,11 @@ from dotenv import load_dotenv
 # `ledger` package imports below to resolve.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# Must run BEFORE importing api.db: it reads LEDGER_DB_PATH /
+# ORCHESTRATOR_DB_PATH at import time, so loading .env inside main() (as
+# this script used to) silently ignored any db-path overrides in .env.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
 from api.db import LEDGER_DB_PATH, ORCHESTRATOR_DB_PATH
 from api.routes.webhooks import get_execution_adapter
 from ledger.audit_log import connect as ledger_connect
@@ -29,8 +34,6 @@ from orchestrator import approvals, case_store, loop
 
 
 def main() -> None:
-    load_dotenv()
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approval-id", type=int, required=True)
     group = parser.add_mutually_exclusive_group(required=True)

@@ -18,6 +18,11 @@ def verify_signature(raw_body: bytes, signature_header: str | None, webhook_secr
     """
     if not signature_header:
         return False
+    if not webhook_secret:
+        # An empty secret is publicly known: anyone could compute
+        # HMAC-SHA256(body, b"") and forge a "valid" signature. Fail closed
+        # when RAZORPAY_WEBHOOK_SECRET isn't configured.
+        return False
 
     expected = hmac.new(
         key=webhook_secret.encode("utf-8"),

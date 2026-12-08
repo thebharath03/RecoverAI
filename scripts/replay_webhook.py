@@ -31,6 +31,7 @@ import hmac
 import json
 import os
 import time
+from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
@@ -127,7 +128,7 @@ def sign(raw_body: bytes, webhook_secret: str) -> str:
 
 
 def main() -> None:
-    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://localhost:8000/webhooks/razorpay")

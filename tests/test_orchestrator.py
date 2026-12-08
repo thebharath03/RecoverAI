@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from decision import autonomy_gate
-from env.simulator import Action, DeclineCode, State, StaticContext
+from env.simulator import Action, AttemptRecord, DeclineCode, State, StaticContext
 from ledger.audit_log import connect as ledger_connect
 from ledger.audit_log import fetch_case_trajectory, verify_chain
 from orchestrator import approvals, case_store, loop
@@ -593,3 +593,78 @@ def test_rejected_approval_writes_a_ledger_entry_and_chain_still_verifies(tmp_pa
     assert last["reason"] == "APPROVAL_REJECTED"
     assert last["case_resolution"] == "STOPPED"
     assert verify_chain(ledger_conn) is None
+
+
+# --- policy gate runs BEFORE an action is queued for a human ---------------
+
+
+def _force_hold(monkeypatch):
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+
+def test_policy_blocked_candidate_is_refused_and_never_queued_for_approval(tmp_path, monkeypatch):
+    """The autonomy gate WOULD hold this action for a human, but the policy
+    gate (retry gap not elapsed) refuses it first: it is logged as refused
+    with its reason code and no approval row is ever created."""
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    _force_hold(monkeypatch)
+
+    # One attempt at hour 0, now only 10h later: inside MIN_RETRY_GAP_HOURS.
+    base = _fresh_state()
+    state = State(
+        static_context=base.static_context,
+        history=(AttemptRecord(action=Action.FULL_PAYMENT_LINK, success=False, elapsed_hours_at_attempt=0.0),),
+        elapsed_hours=10.0,
+        version=1,
+    )
+    case_id = "sim-case-blocked-before-queue"
+    case_store.create_case(case_conn, case_id, "B", state)
+
+    result = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, SimulatedExecutionAdapter())
+
+    assert result.executed is False
+    assert result.approval_id is None
+    assert approvals.list_pending(approval_conn) == []
+    assert approval_conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+
+    (row,) = fetch_case_trajectory(ledger_conn, case_id)
+    assert row["policy_gate_result"] == "BLOCKED"
+    assert row["policy_gate_reason"] == "MIN_RETRY_GAP_NOT_ELAPSED"
+    assert json.loads(row["execution_result"])["reason"] == "POLICY_GATE_BLOCKED"
+    # the ledger still records what the autonomy gate said
+    assert json.loads(row["autonomy_gate_result"])["decision"] == "HOLD_FOR_APPROVAL"
+    assert verify_chain(ledger_conn) is None
+    # case state untouched, still open
+    assert case_store.get_case(case_conn, case_id).state == state
+
+
+def test_policy_permitted_held_action_is_still_queued_as_before(tmp_path, monkeypatch):
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+    _force_hold(monkeypatch)
+
+    case_id = "sim-case-permitted-held"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+
+    result = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, SimulatedExecutionAdapter())
+
+    assert result.executed is False and result.resolved is False
+    (pending,) = approvals.list_pending(approval_conn)
+    assert pending.approval_id == result.approval_id
+    assert pending.case_id == case_id
+    assert pending.action == result.chosen.value
+
+    (row,) = fetch_case_trajectory(ledger_conn, case_id)
+    assert row["policy_gate_result"] == "ALLOWED"  # the gate ran and passed
+    assert row["policy_gate_reason"] is None
+    assert row["chosen_action"] == result.chosen.value
+    exec_result = json.loads(row["execution_result"])
+    assert exec_result == {"executed": False, "reason": "HELD_FOR_APPROVAL", "approval_id": result.approval_id}
+    assert json.loads(row["autonomy_gate_result"])["decision"] == "HOLD_FOR_APPROVAL"

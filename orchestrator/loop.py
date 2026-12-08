@@ -140,29 +140,12 @@ def run_step(
 
     autonomy_result = autonomy_gate.check(uncertainties[chosen_action.value])
 
-    if autonomy_result.decision == autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL:
-        approval = approvals.queue_approval(
-            approval_conn, case_id, chosen_action.value, state.version, approval_ttl_seconds
-        )
-        _write(
-            ledger_conn,
-            case_id=case_id,
-            state_snapshot=state_snapshot(state),
-            all_candidate_scores=candidates,
-            uncertainty_values=uncertainties,
-            autonomy_gate_result=_autonomy_json(autonomy_result),
-            policy_gate_result="N/A",
-            policy_gate_reason=None,
-            staleness_check_result="N/A",
-            chosen_action=chosen_action.value,
-            execution_result={"executed": False, "reason": "HELD_FOR_APPROVAL", "approval_id": approval.approval_id},
-            resulting_state_version=state.version,
-        )
-        return StepResult(
-            executed=False, resolved=False, resolution=None, new_state=state,
-            chosen=chosen_action, approval_id=approval.approval_id,
-        )
-
+    # Policy gate FIRST, before anything is queued for a human: a hard-rule
+    # violation (attempt cap, retry gap, discount limit, unapproved
+    # high-risk action) is refused and logged with its reason code, and a
+    # human is never asked to approve something the gate would then block.
+    # It runs again at execution time after approval (resolve_approval_and_
+    # execute), where the recorded approval can lift only HIGH_RISK.
     gate_result = policy_gate.check(state, chosen_action)
     if not gate_result.allowed:
         _write(
@@ -185,6 +168,29 @@ def run_step(
         return StepResult(
             executed=False, resolved=resolved, resolution="EXHAUSTED" if resolved else None,
             new_state=state, chosen=chosen_action,
+        )
+
+    if autonomy_result.decision == autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL:
+        approval = approvals.queue_approval(
+            approval_conn, case_id, chosen_action.value, state.version, approval_ttl_seconds
+        )
+        _write(
+            ledger_conn,
+            case_id=case_id,
+            state_snapshot=state_snapshot(state),
+            all_candidate_scores=candidates,
+            uncertainty_values=uncertainties,
+            autonomy_gate_result=_autonomy_json(autonomy_result),
+            policy_gate_result="ALLOWED",
+            policy_gate_reason=None,
+            staleness_check_result="N/A",
+            chosen_action=chosen_action.value,
+            execution_result={"executed": False, "reason": "HELD_FOR_APPROVAL", "approval_id": approval.approval_id},
+            resulting_state_version=state.version,
+        )
+        return StepResult(
+            executed=False, resolved=False, resolution=None, new_state=state,
+            chosen=chosen_action, approval_id=approval.approval_id,
         )
 
     stale_result = staleness_gate.check(state, scored_at_version=state.version)

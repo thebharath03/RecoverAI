@@ -38,7 +38,10 @@ from typing import Optional, Protocol
 
 from env.simulator import Action, RevenueRecoveryEnv, State
 from decision.ev import actual_amount_requested
-from razorpay_integration.payment_links import create_payment_link
+import razorpay
+import requests
+
+from razorpay_integration.payment_links import RazorpayAPIError, create_payment_link, describe_api_error
 
 logger = logging.getLogger("orchestrator.adapters")
 
@@ -139,12 +142,24 @@ class RazorpayExecutionAdapter:
             # readable, reference_id-derived scheme already serves as the
             # idempotency key, so a second one would have been dead code.
             reference_id = f"{case_id}:{attempt_no}"
-            link = create_payment_link(
-                amount_paise=amount_paise,
-                description=f"Payment retry ({action.value}) - attempt {attempt_no + 1}",
-                customer=customer or {},
-                reference_id=reference_id,
-            )
+            try:
+                link = create_payment_link(
+                    amount_paise=amount_paise,
+                    description=f"Payment retry ({action.value}) - attempt {attempt_no + 1}",
+                    customer=customer or {},
+                    reference_id=reference_id,
+                )
+            except (
+                razorpay.errors.BadRequestError,
+                razorpay.errors.GatewayError,
+                razorpay.errors.ServerError,
+                requests.exceptions.RequestException,
+            ) as error:
+                # One readable error type for callers (the approvals route
+                # turns it into HTTP 502). Nothing was recorded yet, so the
+                # approval can safely be retried; reference_id keeps a retry
+                # idempotent even if Razorpay did create the link.
+                raise RazorpayAPIError(describe_api_error(error)) from error
             execution_result = {
                 "executed": True,
                 "pending_outcome": True,

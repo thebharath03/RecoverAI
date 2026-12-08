@@ -6,11 +6,13 @@ itself as static files, if present (see the mount at the bottom).
 """
 
 import logging
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # Explicit path: load_dotenv()'s default search can miss the repo-root .env
 # depending on how uvicorn is launched (e.g. --app-dir, or from another cwd).
@@ -32,11 +34,42 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-# Mounted LAST, at "/", and only if the dashboard has actually been built
-# (`npm run build` in dashboard/ -> dashboard/dist/) - a catch-all static
-# mount registered before the API routes above would shadow them, and
-# development (`npm run dev`, its own dev server proxying to this API)
-# doesn't need this mount at all.
+# Mounted LAST, at "/" - a catch-all static mount registered before the API
+# routes above would shadow them. check_dir=False makes the mount lazy: if
+# dashboard/dist/ is built AFTER uvicorn started (`npm run build` in
+# dashboard/), files are served on the next request with no restart. If it
+# is missing at startup we log a clear warning instead of silently 404ing.
+# (`npm run dev` has its own dev server proxying to this API and doesn't
+# need this mount.)
 _DASHBOARD_DIST = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
-if _DASHBOARD_DIST.is_dir():
-    app.mount("/", StaticFiles(directory=str(_DASHBOARD_DIST), html=True), name="dashboard")
+
+
+class _LazyStaticFiles(StaticFiles):
+    """StaticFiles that tolerates a directory that doesn't exist YET: plain
+    StaticFiles(check_dir=False) still raises RuntimeError on every request
+    while the directory is missing (turning every unknown path into a 500).
+    This returns a normal 404 until dist/ appears, then serves it."""
+
+    async def check_config(self) -> None:
+        # Starlette runs this once, on the first request, and raises if the
+        # directory is missing; skip it until the directory exists.
+        if os.path.isdir(self.directory):
+            await super().check_config()
+
+    async def get_response(self, path, scope):
+        if not os.path.isdir(self.directory):
+            raise StarletteHTTPException(status_code=404)
+        return await super().get_response(path, scope)
+
+
+def mount_dashboard(application: FastAPI, dist: Path) -> None:
+    if not dist.is_dir():
+        logging.getLogger("api.main").warning(
+            "dashboard/dist not found at %s - the dashboard will 404 until you run "
+            "`cd dashboard && npm install && npm run build` (no restart needed).",
+            dist,
+        )
+    application.mount("/", _LazyStaticFiles(directory=str(dist), html=True, check_dir=False), name="dashboard")
+
+
+mount_dashboard(app, _DASHBOARD_DIST)

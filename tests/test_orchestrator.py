@@ -561,3 +561,35 @@ def test_webhook_rejects_malformed_json_even_with_valid_signature(webhook_client
         headers={"Content-Type": "application/json", "X-Razorpay-Signature": signature},
     )
     assert resp.status_code == 400
+
+
+def test_rejected_approval_writes_a_ledger_entry_and_chain_still_verifies(tmp_path, monkeypatch):
+    from ledger.audit_log import verify_chain
+
+    ledger_conn = ledger_connect(str(tmp_path / "ledger.db"))
+    case_conn = case_store.connect(str(tmp_path / "orch.db"))
+    approval_conn = approvals.connect(str(tmp_path / "orch.db"))
+
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+
+    case_id = "sim-case-reject-ledger"
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, SimulatedExecutionAdapter())
+    rows_before = ledger_conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
+
+    loop.resolve_approval_and_execute(
+        ledger_conn, case_conn, approval_conn, held.approval_id, approved=False, adapter=SimulatedExecutionAdapter()
+    )
+
+    rows = ledger_conn.execute(
+        "SELECT chosen_action, execution_result FROM ledger_events WHERE case_id = ? ORDER BY event_id", (case_id,)
+    ).fetchall()
+    assert ledger_conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == rows_before + 1
+    last = json.loads(rows[-1]["execution_result"])
+    assert last["reason"] == "APPROVAL_REJECTED"
+    assert last["case_resolution"] == "STOPPED"
+    assert verify_chain(ledger_conn) is None

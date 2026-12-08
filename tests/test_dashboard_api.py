@@ -192,3 +192,105 @@ def test_scorecard_endpoint_404_when_not_generated(dashboard_client, tmp_path, m
 
     resp = client.get("/scorecard")
     assert resp.status_code == 404
+
+
+def _held_link_approval(client_fixture, monkeypatch, case_id):
+    _, ledger_path, orch_path = client_fixture
+    forced = autonomy_gate.AutonomyResult(
+        decision=autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL, uncertainty=1.0, cutoff_uncertainty=0.01
+    )
+    monkeypatch.setattr(autonomy_gate, "check", lambda uncertainty: forced)
+    ledger_conn = ledger_connect(ledger_path)
+    case_conn = case_store.connect(orch_path)
+    approval_conn = approvals_store.connect(orch_path)
+    state = _fresh_state()
+    case_store.create_case(case_conn, case_id, "B", state)
+    held = loop.run_step(ledger_conn, case_conn, approval_conn, case_id, state, SimulatedExecutionAdapter())
+    return held, approval_conn
+
+
+def test_razorpay_api_failure_is_502_readable_and_retryable(dashboard_client, monkeypatch):
+    """A Razorpay rate limit / 4xx / 5xx during approve->execute is an
+    upstream failure: 502 with a readable message, the approval stays
+    PENDING, and a retry once Razorpay recovers succeeds with exactly one link."""
+    import razorpay
+
+    from api.main import app
+    from api.routes.webhooks import get_execution_adapter
+    from orchestrator import adapters
+    from orchestrator.adapters import RazorpayExecutionAdapter
+
+    client, _, _ = dashboard_client
+    app.dependency_overrides[get_execution_adapter] = lambda: RazorpayExecutionAdapter()
+    held, approval_conn = _held_link_approval(dashboard_client, monkeypatch, "case-502")
+    assert held.chosen.value != "RECOVERY_NUDGE", "test needs a real-link action"
+
+    calls = []
+
+    def flaky_create(**kwargs):
+        calls.append(kwargs["reference_id"])
+        if len(calls) == 1:
+            raise razorpay.errors.BadRequestError("Too many requests")
+        return {"id": "plink_TEST1", "short_url": "https://rzp.io/test/1"}
+
+    monkeypatch.setattr(adapters, "create_payment_link", flaky_create)
+
+    resp = client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True})
+    assert resp.status_code == 502
+    assert "rate-limiting" in resp.json()["detail"]
+    assert "Traceback" not in resp.json()["detail"]
+    assert approvals_store.get_approval(approval_conn, held.approval_id).status == "PENDING"
+    assert len(client.get("/approvals/pending").json()) == 1
+
+    retry = client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True})
+    assert retry.status_code == 200
+    assert retry.json()["executed"] is True
+    assert calls[0] == calls[1], "retry must reuse the same reference_id (idempotent)"
+    assert client.get("/approvals/pending").json() == []
+
+
+def test_razorpay_server_error_is_502_too(dashboard_client, monkeypatch):
+    import razorpay
+
+    from api.main import app
+    from api.routes.webhooks import get_execution_adapter
+    from orchestrator import adapters
+    from orchestrator.adapters import RazorpayExecutionAdapter
+
+    client, _, _ = dashboard_client
+    app.dependency_overrides[get_execution_adapter] = lambda: RazorpayExecutionAdapter()
+    held, approval_conn = _held_link_approval(dashboard_client, monkeypatch, "case-502b")
+
+    def boom(**kwargs):
+        raise razorpay.errors.ServerError("upstream exploded")
+
+    monkeypatch.setattr(adapters, "create_payment_link", boom)
+    resp = client.post(f"/approvals/{held.approval_id}/resolve", json={"approved": True})
+    assert resp.status_code == 502
+    assert "upstream exploded" in resp.json()["detail"]
+    assert approvals_store.get_approval(approval_conn, held.approval_id).status == "PENDING"
+
+
+def test_dashboard_mount_serves_dist_built_after_startup(tmp_path, caplog):
+    """dist/ is missing when the app is created (warning logged), then built;
+    the next request serves it with no restart."""
+    import logging
+
+    from fastapi import FastAPI
+
+    from api.main import mount_dashboard
+
+    app = FastAPI()
+    dist = tmp_path / "dist"
+    with caplog.at_level(logging.WARNING, logger="api.main"):
+        mount_dashboard(app, dist)
+    assert "dashboard/dist not found" in caplog.text
+
+    client = TestClient(app)
+    assert client.get("/").status_code == 404
+
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>built later</html>")
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "built later" in resp.text

@@ -18,6 +18,9 @@ function describeResolveError(e, approvalId, approved) {
   if (e.status === 503) {
     return { kind: "error", text: `Couldn't execute approval ${approvalId}: ${e.detail}. It is still pending - fix the config and try again.` };
   }
+  if (e.status === 502) {
+    return { kind: "error", text: `Couldn't execute approval ${approvalId}: ${e.detail} It is still pending - you can try again.` };
+  }
   if (e.status === 404) {
     return { kind: "error", text: `Approval ${approvalId} no longer exists. The list has been refreshed.` };
   }

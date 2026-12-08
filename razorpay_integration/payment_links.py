@@ -35,6 +35,25 @@ class RazorpayConfigError(RuntimeError):
     """
 
 
+class RazorpayAPIError(RuntimeError):
+    """Razorpay (or the network path to it) failed while executing an action:
+    rate limit, 4xx/5xx, gateway error, timeout. The message is written to be
+    shown to a person (api/routes/approvals.py maps it to HTTP 502 and the
+    dashboard prints it). It never contains keys: only Razorpay's own error
+    description is included."""
+
+
+def describe_api_error(error: Exception) -> str:
+    """Readable one-liner for a Razorpay/network failure."""
+    detail = str(error).strip() or type(error).__name__
+    if "too many requests" in detail.lower():
+        return (
+            "Razorpay is rate-limiting requests (\"Too many requests\"). "
+            "Wait about 20 seconds and retry."
+        )
+    return f"Razorpay API error ({type(error).__name__}): {detail}"
+
+
 def _require_env(name: str) -> str:
     value = os.environ.get(name, "").strip()
     # .env.example ships placeholders like "rzp_test_xxxxxxxxxxxx" - treat

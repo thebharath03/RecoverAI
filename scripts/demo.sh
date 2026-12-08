@@ -29,7 +29,22 @@ step() {
 }
 # -f: any HTTP error status fails the script loudly (no silent 4xx/5xx).
 get()  { curl -sSf "$API$1"; }
-post() { curl -sSf -X POST -H 'Content-Type: application/json' -d "$2" "$API$1"; }
+# POST with one retry: Razorpay test mode rate-limits bursts, which the API
+# reports as 502 (or 429). Wait ~20s and try once more; any other non-2xx,
+# or a second failure, aborts. Body is printed on success; never any secret.
+post() {
+  local body code attempt
+  for attempt in 1 2; do
+    body="$(mktemp)"
+    code="$(curl -sS -o "$body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "$API$1")"
+    if [ "${code:0:1}" = "2" ]; then cat "$body"; rm -f "$body"; return 0; fi
+    if { [ "$code" = "502" ] || [ "$code" = "429" ]; } && [ "$attempt" = "1" ]; then
+      echo "HTTP $code: $(cat "$body") - waiting ${DEMO_RETRY_WAIT:-20}s, retrying once" >&2
+      rm -f "$body"; sleep "${DEMO_RETRY_WAIT:-20}"; continue
+    fi
+    echo "FAIL: POST $1 -> HTTP $code: $(cat "$body")" >&2; rm -f "$body"; return 1
+  done
+}
 pj()   { python -m json.tool; }
 # Replay a webhook, hide the signature line, and fail unless the API said 200.
 replay() {

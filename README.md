@@ -16,11 +16,12 @@ python -m env.generate_dataset                  # writes data/{train,test}.parqu
 python -m modeling.train_action_models          # writes modeling/models/*.joblib (gitignored)
 pytest                                          # ~90s; needs the trained models above
 python -m eval.run_evaluation                   # writes data/scorecard.json
-uvicorn api.main:app --reload --port 8000       # API (+ dashboard, once built)
+(cd dashboard && npm install && npm run build)   # builds dashboard/dist, served by the API at /
+uvicorn api.main:app --reload --port 8000       # API (+ dashboard)
 python scripts/replay_webhook.py                # simulate a failed payment
 ```
 
-Then open `http://localhost:8000/` for the dashboard (build it first: `cd dashboard && npm install && npm run build`), or see `docs/PHASE0_SETUP.md` for the full live-Razorpay walkthrough including the webhook-registration caveat above.
+Then open `http://localhost:8000/` for the dashboard (built by the `npm run build` step above; building after the API has started works too - no restart needed, and the API logs a warning at startup if `dashboard/dist` is missing), or see `docs/PHASE0_SETUP.md` for the full live-Razorpay walkthrough including the webhook-registration caveat above.
 
 ## Status
 

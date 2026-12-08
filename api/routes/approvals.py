@@ -16,7 +16,7 @@ from api.routes.webhooks import get_execution_adapter
 from orchestrator import loop
 from orchestrator.adapters import ExecutionAdapter
 from orchestrator.approvals import ApprovalAlreadyResolvedError, ApprovalRecord, get_approval, list_pending
-from razorpay_integration.payment_links import RazorpayConfigError
+from razorpay_integration.payment_links import RazorpayAPIError, RazorpayConfigError
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -65,6 +65,10 @@ def resolve_approval(
         raise HTTPException(status_code=409, detail=str(error))
     except RazorpayConfigError as error:
         raise HTTPException(status_code=503, detail=str(error))
+    except RazorpayAPIError as error:
+        # Upstream failure, not ours: 502. loop.resolve_approval_and_execute
+        # has already put the approval back to PENDING, so it is retryable.
+        raise HTTPException(status_code=502, detail=str(error))
 
     return {
         "approval_id": approval_id,

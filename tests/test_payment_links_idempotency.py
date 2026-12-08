@@ -114,3 +114,21 @@ def test_no_reference_id_never_attempts_idempotency_fallback(fake_client):
         payment_links.create_payment_link(amount_paise=100_000, description="no ref", customer={}, reference_id=None)
 
     assert resource.all_calls == []
+
+
+@pytest.mark.parametrize(
+    "key_id,key_secret",
+    [(None, None), ("rzp_test_xxxxxxxxxxxx", "xxxxxxxxxxxxxxxxxxxxxxxx"), ("rzp_test_real", "")],
+)
+def test_missing_or_placeholder_keys_raise_clear_config_error(monkeypatch, key_id, key_secret):
+    """Not a bare KeyError: api/routes/approvals.py used to turn that into a
+    misleading '404 no approval with id N'."""
+    for name, value in (("RAZORPAY_KEY_ID", key_id), ("RAZORPAY_KEY_SECRET", key_secret)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+    with pytest.raises(payment_links.RazorpayConfigError) as excinfo:
+        payment_links._client()
+    assert not isinstance(excinfo.value, KeyError)

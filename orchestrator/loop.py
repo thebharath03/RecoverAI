@@ -140,29 +140,12 @@ def run_step(
 
     autonomy_result = autonomy_gate.check(uncertainties[chosen_action.value])
 
-    if autonomy_result.decision == autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL:
-        approval = approvals.queue_approval(
-            approval_conn, case_id, chosen_action.value, state.version, approval_ttl_seconds
-        )
-        _write(
-            ledger_conn,
-            case_id=case_id,
-            state_snapshot=state_snapshot(state),
-            all_candidate_scores=candidates,
-            uncertainty_values=uncertainties,
-            autonomy_gate_result=_autonomy_json(autonomy_result),
-            policy_gate_result="N/A",
-            policy_gate_reason=None,
-            staleness_check_result="N/A",
-            chosen_action=chosen_action.value,
-            execution_result={"executed": False, "reason": "HELD_FOR_APPROVAL", "approval_id": approval.approval_id},
-            resulting_state_version=state.version,
-        )
-        return StepResult(
-            executed=False, resolved=False, resolution=None, new_state=state,
-            chosen=chosen_action, approval_id=approval.approval_id,
-        )
-
+    # Policy gate FIRST, before anything is queued for a human: a hard-rule
+    # violation (attempt cap, retry gap, discount limit, unapproved
+    # high-risk action) is refused and logged with its reason code, and a
+    # human is never asked to approve something the gate would then block.
+    # It runs again at execution time after approval (resolve_approval_and_
+    # execute), where the recorded approval can lift only HIGH_RISK.
     gate_result = policy_gate.check(state, chosen_action)
     if not gate_result.allowed:
         _write(
@@ -185,6 +168,29 @@ def run_step(
         return StepResult(
             executed=False, resolved=resolved, resolution="EXHAUSTED" if resolved else None,
             new_state=state, chosen=chosen_action,
+        )
+
+    if autonomy_result.decision == autonomy_gate.AutonomyDecision.HOLD_FOR_APPROVAL:
+        approval = approvals.queue_approval(
+            approval_conn, case_id, chosen_action.value, state.version, approval_ttl_seconds
+        )
+        _write(
+            ledger_conn,
+            case_id=case_id,
+            state_snapshot=state_snapshot(state),
+            all_candidate_scores=candidates,
+            uncertainty_values=uncertainties,
+            autonomy_gate_result=_autonomy_json(autonomy_result),
+            policy_gate_result="ALLOWED",
+            policy_gate_reason=None,
+            staleness_check_result="N/A",
+            chosen_action=chosen_action.value,
+            execution_result={"executed": False, "reason": "HELD_FOR_APPROVAL", "approval_id": approval.approval_id},
+            resulting_state_version=state.version,
+        )
+        return StepResult(
+            executed=False, resolved=False, resolution=None, new_state=state,
+            chosen=chosen_action, approval_id=approval.approval_id,
         )
 
     stale_result = staleness_gate.check(state, scored_at_version=state.version)
@@ -266,8 +272,8 @@ def resolve_approval_and_execute(
     approved: bool,
     adapter: ExecutionAdapter,
 ) -> StepResult:
-    """A human resolves a HOLD_FOR_APPROVAL decision. Rejection or an
-    expired TTL never executes - see decision/staleness_gate.py's stated
+    """A human resolves a HOLD_FOR_APPROVAL decision. Rejection resolves
+    the case as STOPPED. Rejection or an expired TTL never executes - see decision/staleness_gate.py's stated
     design (a late approval resolves to stopped, not a late fire)."""
     record, freshness = approvals.resolve_approval(approval_conn, approval_id, approved)
     case = case_store.get_case(case_conn, record.case_id)
@@ -304,10 +310,22 @@ def resolve_approval_and_execute(
             policy_gate_reason=None,
             staleness_check_result="N/A",
             chosen_action=record.action,
-            execution_result={"executed": False, "reason": "APPROVAL_REJECTED", "approval_id": approval_id},
+            execution_result={
+                "executed": False,
+                "reason": "APPROVAL_REJECTED",
+                "approval_id": approval_id,
+                "case_resolution": "STOPPED",
+            },
             resulting_state_version=case.state.version,
         )
-        return StepResult(executed=False, resolved=False, resolution=None, new_state=case.state, chosen=Action(record.action))
+        # A human said no: the case stops here rather than sitting open with
+        # nothing left to drive it. Re-scoring for a next-best action was
+        # deliberately not chosen - it would reopen attempt-cap and
+        # retry-gap questions this flow doesn't need to answer.
+        case_store.save_case(case_conn, record.case_id, case.state, resolved=True, resolution="STOPPED")
+        return StepResult(
+            executed=False, resolved=True, resolution="STOPPED", new_state=case.state, chosen=Action(record.action)
+        )
 
     stale_result = staleness_gate.check(case.state, scored_at_version=record.scored_at_version)
     if not stale_result.allowed:
@@ -346,7 +364,11 @@ def resolve_approval_and_execute(
         )
         return StepResult(executed=False, resolved=False, resolution=None, new_state=case.state, chosen=action)
 
-    outcome = adapter.execute(case.state, action, case_id=record.case_id, customer=case.customer)
+    try:
+        outcome = adapter.execute(case.state, action, case_id=record.case_id, customer=case.customer)
+    except Exception:
+        approvals.reopen_approval(approval_conn, approval_id)
+        raise
     _write(
         ledger_conn,
         case_id=record.case_id,

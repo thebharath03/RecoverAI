@@ -38,3 +38,10 @@ def test_wrong_secret_rejected():
     body = b'{"event": "payment_link.paid"}'
     signature = _sign(body, secret="wrong_secret")
     assert verify_signature(body, signature, SECRET) is False
+
+
+def test_empty_secret_rejects_even_a_matching_signature():
+    """An unset RAZORPAY_WEBHOOK_SECRET must fail closed - otherwise anyone
+    can forge a signature by computing HMAC with the empty key."""
+    body = b'{"event": "payment.failed"}'
+    assert verify_signature(body, _sign(body, secret=""), "") is False

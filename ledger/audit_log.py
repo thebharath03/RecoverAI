@@ -39,7 +39,11 @@ GENESIS_PREV_HASH = "0" * 64
 
 
 def connect(db_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    # check_same_thread=False: FastAPI opens a request's connection in one
+    # worker thread (sync dependency) and uses it in another (endpoint body).
+    # Connections are per-request and used one step at a time, never shared.
+    conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     with open(SCHEMA_PATH) as f:
         conn.executescript(f.read())
@@ -77,6 +81,26 @@ class DecisionEvent:
 def write(conn: sqlite3.Connection, event: DecisionEvent) -> str:
     """Writes one decision event, chaining it to the previous entry_hash.
     Returns the new entry_hash."""
+    # Read-prev-hash + insert must be one atomic unit ACROSS connections:
+    # the approvals route runs in FastAPI's threadpool while webhooks run
+    # on the event loop, each with its own sqlite connection. Without a
+    # write lock, two concurrent writers can read the same prev_hash, both
+    # insert, and fork the chain - verify_chain() would then flag honest
+    # rows as tampering. BEGIN IMMEDIATE takes sqlite's write lock up front
+    # (other writers wait up to the connection timeout).
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        entry_hash = _write_locked(conn, event)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return entry_hash
+
+
+def _write_locked(conn: sqlite3.Connection, event: DecisionEvent) -> str:
     prev_hash = _last_hash(conn)
     timestamp = datetime.now(timezone.utc).isoformat()
 
@@ -123,7 +147,6 @@ def write(conn: sqlite3.Connection, event: DecisionEvent) -> str:
             entry_hash,
         ),
     )
-    conn.commit()
     return entry_hash
 
 

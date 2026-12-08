@@ -8,7 +8,12 @@ async function request(path, options) {
     } catch {
       // response wasn't JSON - keep statusText
     }
-    throw new Error(`${resp.status} ${detail}`);
+    const error = new Error(`${resp.status} ${detail}`);
+    // Callers branch on status (e.g. ApprovalsTab's friendly 409 message)
+    // instead of parsing it back out of the message string.
+    error.status = resp.status;
+    error.detail = detail;
+    throw error;
   }
   if (resp.status === 204) return null;
   return resp.json();
@@ -25,5 +30,6 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approved }),
     }),
+  verifyLedger: () => request("/ledger/verify"),
   getScorecard: () => request("/scorecard"),
 };

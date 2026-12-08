@@ -258,10 +258,13 @@ export default function CasesTab() {
                 <td>{c.attempt_count}</td>
                 <td>{c.latest_action ?? "-"}</td>
                 <td>{c.resolved ? "yes" : "no"}</td>
-                <td>
+                <td className="status-cell">
                   {c.held && (
-                    <span className="badge badge-held" title="Waiting for a human decision in the Approvals tab">
-                      HELD · approval #{c.pending_approval_id}
+                    <span
+                      className="badge badge-held"
+                      title={`Held: waiting for a human decision on approval #${c.pending_approval_id} in the Approvals tab`}
+                    >
+                      HELD #{c.pending_approval_id}
                     </span>
                   )}
                   {!c.held && (c.resolution ?? "-")}

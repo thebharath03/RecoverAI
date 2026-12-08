@@ -147,6 +147,7 @@ nav button.active {
 }
 
 .badge {
+  white-space: nowrap;
   font-size: 0.75rem;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
@@ -232,4 +233,9 @@ nav button.active {
 .verify-error {
   color: var(--danger);
   font-weight: 600;
+}
+
+/* Keep the resolution / HELD badge on one line, never clipped or wrapped. */
+.table td.status-cell {
+  white-space: nowrap;
 }
